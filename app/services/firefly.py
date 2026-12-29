@@ -345,10 +345,16 @@ class FireflyService:
         # Get or create the Firefly account
         account_id = self.get_or_create_account(firefly_account_name)
         
+        # Firefly III refuses zero amounts, which would fail the account on every sync
+        skipped = [tx for tx in truelayer_transactions if tx.get("amount") == 0]
+        if skipped:
+            logger.info("Skipped %s zero-amount transaction(s) for account %s", len(skipped), firefly_account_name)
+        
         # Convert transactions
         firefly_transactions = [
             self.convert_transaction(tx, account_id, provider_name, firefly_account_name)
             for tx in truelayer_transactions
+            if tx.get("amount") != 0
         ]
         
         # Import to Firefly
