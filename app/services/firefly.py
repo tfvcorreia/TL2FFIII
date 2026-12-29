@@ -21,7 +21,7 @@ def reconciliation_details(transaction: Dict) -> Dict:
         "amount",
         "currency_code",
         "type",
-        "category_name",
+        "tags",
     )
     return {field: transaction[field] for field in fields if field in transaction}
 
@@ -134,12 +134,11 @@ class FireflyService:
         if merchant:
             transaction["destination_name" if is_withdrawal else "source_name"] = merchant[:255]
         
-        # TrueLayer's category is the payment type, such as PURCHASE or TRANSFER.
-        # It stays as the category too while Firefly rules still depend on it.
-        category = truelayer_tx.get("transaction_category")
-        if category:
-            transaction["category_name"] = category
-            transaction["tags"] = [category]
+        # TrueLayer's category is the payment type, such as PURCHASE or TRANSFER,
+        # so it is sent as a tag and the category is left to Firefly rules.
+        payment_type = truelayer_tx.get("transaction_category")
+        if payment_type:
+            transaction["tags"] = [payment_type]
         
         # Add external ID to prevent duplicates
         external_id = truelayer_tx.get("transaction_id") or truelayer_tx.get("provider_transaction_id")

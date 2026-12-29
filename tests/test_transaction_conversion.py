@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from app.services.firefly import FireflyService
+from app.services.firefly import FireflyService, reconciliation_details
 
 
 def convert(**fields):
@@ -13,11 +13,12 @@ def convert(**fields):
 
 
 class TransactionConversionTests(unittest.TestCase):
-    def test_payment_type_is_sent_as_tag_and_category(self):
+    def test_payment_type_is_sent_as_tag_only(self):
         transaction = convert(transaction_type="DEBIT", transaction_category="PURCHASE")
 
         self.assertEqual(transaction["tags"], ["PURCHASE"])
-        self.assertEqual(transaction["category_name"], "PURCHASE")
+        self.assertNotIn("category_name", transaction)
+        self.assertEqual(reconciliation_details(transaction)["tags"], ["PURCHASE"])
 
     def test_merchant_is_the_destination_of_a_withdrawal(self):
         transaction = convert(transaction_type="DEBIT", merchant_name=" Corner Shop ")
