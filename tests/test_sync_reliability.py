@@ -163,6 +163,33 @@ class ProviderSyncTests(DatabaseTestCase):
         state = self.db.query(SyncState).one()
         self.assertEqual((state.account_id, state.last_sync_timestamp), ("good", "2026-07-02T10:00:00Z"))
 
+    def test_zero_amount_transactions_are_skipped_and_the_account_completes(self):
+        def transaction(tx_id, amount, day):
+            return {"transaction_id": tx_id, "amount": amount, "transaction_type": "DEBIT",
+                    "timestamp": f"2026-07-0{day}T10:00:00Z"}
+
+        firefly = FireflyService()
+        self.service.get_accounts = Mock(return_value=[{"account_id": "joint", "display_name": "Joint"}])
+        self.service.get_transactions = Mock(return_value=[
+            transaction("paid", -5.0, 1), transaction("check-1", 0, 2), transaction("check-2", 0.0, 3),
+        ])
+
+        with (
+            patch.object(firefly, "get_or_create_account", return_value="42"),
+            patch("app.services.firefly.requests.get", return_value=NOT_FOUND),
+            patch("app.services.firefly.requests.post", return_value=firefly_response(201, {"data": {"id": "99"}})) as post,
+        ):
+            summary = self.service.sync_provider(
+                self.db, self.provider,
+                lambda account_id, name, batch: firefly.sync_truelayer_transactions(
+                    batch, name, "Bank", account_id, self.db),
+            )
+
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.kwargs["json"]["transactions"][0]["external_id"], "paid")
+        self.assertEqual(summary["transactions_synced"], 1)
+        self.assertEqual(self.db.query(SyncState).one().last_sync_timestamp, "2026-07-03T10:00:00Z")
+
     def test_partial_sync_is_logged_and_reported(self):
         def sync(db, provider):
             return self.service.sync_provider(db, provider, self.import_account)
