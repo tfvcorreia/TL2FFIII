@@ -106,7 +106,13 @@ class FireflyService:
         result = self.create_account(account_name, "asset")
         return result["data"]["id"]
     
-    def convert_transaction(self, truelayer_tx: Dict, source_account_id: str) -> Dict:
+    def convert_transaction(
+        self,
+        truelayer_tx: Dict,
+        source_account_id: str,
+        provider_name: str,
+        account_name: str,
+    ) -> Dict:
         """
         Convert TrueLayer transaction format to Firefly III format
         """
@@ -123,10 +129,17 @@ class FireflyService:
             "source_id" if is_withdrawal else "destination_id": source_account_id,
         }
         
-        # Add category if available
+        # The merchant becomes the expense or revenue account
+        merchant = (truelayer_tx.get("merchant_name") or "").strip()
+        if merchant:
+            transaction["destination_name" if is_withdrawal else "source_name"] = merchant[:255]
+        
+        # TrueLayer's category is the payment type, such as PURCHASE or TRANSFER.
+        # It stays as the category too while Firefly rules still depend on it.
         category = truelayer_tx.get("transaction_category")
         if category:
             transaction["category_name"] = category
+            transaction["tags"] = [category]
         
         # Add external ID to prevent duplicates
         external_id = truelayer_tx.get("transaction_id") or truelayer_tx.get("provider_transaction_id")
@@ -134,9 +147,7 @@ class FireflyService:
             transaction["external_id"] = external_id
         
         # Add notes with provider info
-        notes = f"Provider: {truelayer_tx.get('provider', 'unknown')}\n"
-        notes += f"Account: {truelayer_tx.get('source_account', 'unknown')}"
-        transaction["notes"] = notes
+        transaction["notes"] = f"Provider: {provider_name}\nAccount: {account_name}"
         
         return transaction
     
@@ -336,7 +347,7 @@ class FireflyService:
         
         # Convert transactions
         firefly_transactions = [
-            self.convert_transaction(tx, account_id)
+            self.convert_transaction(tx, account_id, provider_name, firefly_account_name)
             for tx in truelayer_transactions
         ]
         
