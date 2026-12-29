@@ -195,6 +195,8 @@ class TrueLayerService:
                         )
                         db.add(sync_state)
                         db.flush()
+                    # A bank added again under a new name keeps its accounts
+                    sync_state.provider_name = provider.name
                 
                     # Fetch transactions (incremental if we have a last sync)
                     transactions = self.get_transactions(

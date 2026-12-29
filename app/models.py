@@ -54,6 +54,7 @@ class ImportedTransaction(Base):
     account_id = Column(String, nullable=False)
     external_id = Column(String, nullable=False)
     status = Column(String, nullable=False, default="processing")
+    outcome = Column(String, nullable=True)  # 'created', 'duplicate', 'deleted_by_rule' or 'marked'
     transaction_details = Column(JSON, nullable=True)
     firefly_transaction_id = Column(String, nullable=True)
     firefly_account_id = Column(String, nullable=True)

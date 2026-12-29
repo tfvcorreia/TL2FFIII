@@ -61,6 +61,7 @@ def init_db(bind=None):
             "firefly_transaction_id": "VARCHAR",
             "firefly_account_id": "VARCHAR",
             "error_message": "TEXT",
+            "outcome": "VARCHAR",
         }.items()
         if name not in columns
     }
