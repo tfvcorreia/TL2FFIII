@@ -81,11 +81,14 @@ class ImportOutcomeTests(DatabaseTestCase):
 
         self.assertEqual(self.record().firefly_transaction_id, "99")
         self.assertEqual(self.record().firefly_account_id, "42")
+        self.assertEqual(self.record().outcome, "created")
+        self.assertEqual(self.record().transaction_details["external_id"], "tx-1")
 
     def test_transaction_deleted_by_a_rule_counts_as_handled(self):
         result = self.run_import([DELETED_BY_RULE])
 
         self.assertEqual((result["errors"], result["deleted_by_rule"]), (0, 1))
+        self.assertEqual(self.record().outcome, "deleted_by_rule")
         self.assertEqual(self.record().status, "imported")
 
     def test_other_server_errors_stay_unresolved_with_their_message(self):

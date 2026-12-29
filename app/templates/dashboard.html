@@ -12,6 +12,7 @@
             {% elif failing %}{{ failing|join(', ') }} did not fully sync
             {% elif unresolved_count %}{{ unresolved_count }} import{{ '' if unresolved_count == 1 else 's' }} to review
             {% elif not recent_logs %}Ready for the first sync
+            {% elif quiet %}{{ quiet|length }} account{{ ' has' if quiet|length == 1 else 's have' }} gone quiet
             {% else %}Everything is synced{% endif %}
         </h1>
         <p class="secondary">
@@ -107,17 +108,26 @@
 </section>
 
 <section class="panel">
-    <div class="panel-head"><h2>Accounts <span class="muted">{{ sync_states|length }}</span></h2></div>
+    <div class="panel-head">
+        <h2>Accounts <span class="muted">{{ sync_states|length }}</span></h2>
+        {% if quiet %}<p class="secondary">A quiet account has had no transactions for much longer than usual. Check your bank’s app: if there are newer ones, renew that provider’s token.</p>{% endif %}
+    </div>
     {% if sync_states %}
     <table class="stack">
-        <thead><tr><th>Account</th><th>Provider</th><th class="num">Transactions</th><th>Last sync</th></tr></thead>
+        <thead><tr><th>Account</th><th>Provider</th><th class="num">Transactions</th><th>Newest transaction</th><th>Last import</th></tr></thead>
         <tbody>
             {% for state in sync_states %}
             <tr>
                 <td class="strong">{{ state.account_name or state.account_id }}</td>
                 <td data-label="Provider">{{ state.provider_name }}</td>
                 <td data-label="Transactions" class="num">{{ state.transaction_count }}</td>
-                <td data-label="Last sync">{% if state.last_sync_at %}{{ time(state.last_sync_at) }}{% else %}Never{% endif %}</td>
+                {% set seen = activity.get(state.account_id) %}
+                <td data-label="Newest">
+                    {% if not seen %}Unknown
+                    {% elif seen.quiet %}<span class="status warn">Quiet for {{ seen.days }} days</span>
+                    {% else %}{{ seen.last.strftime('%-d %b %Y') }}{% endif %}
+                </td>
+                <td data-label="Last import">{% if state.last_sync_at %}{{ time(state.last_sync_at) }}{% else %}Never{% endif %}</td>
             </tr>
             {% endfor %}
         </tbody>

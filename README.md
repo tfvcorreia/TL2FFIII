@@ -116,6 +116,11 @@ The app runs automatic syncs in the background based on `SYNC_INTERVAL_MINUTES` 
 - Transactions without a stable TrueLayer ID cannot be persistently deduplicated
 - Failed syncs are logged and don't stop future syncs
 
+### Checking What Was Sent
+
+- **Sent page:** Lists every transaction sent to Firefly III and whether it was added, was already there, or was deleted by a Firefly rule. **Compare** shows what was sent beside what Firefly III holds now. Imports from before this page existed have fewer details.
+- **Quiet accounts:** The dashboard warns when an account has had no transactions for twice its longest usual gap, but never before 7 days and always after 45. Accounts of paused providers are left out.
+
 ### Adding Your Partner's Accounts
 
 Simply authorize their bank accounts through TrueLayer (with their permission) and add them as separate providers in the UI. Each provider can have a different name to distinguish accounts.
@@ -242,6 +247,7 @@ volumes:
 The app provides a REST API:
 
 - `GET /` - Web UI dashboard
+- `GET /sent` - Transactions sent to Firefly III
 - `GET /health` - Health check
 - `GET /api/providers` - List providers
 - `POST /api/providers` - Add provider
@@ -250,6 +256,7 @@ The app provides a REST API:
 - `POST /api/sync` - Sync all providers
 - `POST /api/sync/{id}` - Sync specific provider
 - `GET /api/sync/status` - Get sync status
+- `GET /api/imported-transactions/{id}/compare` - Compare a sent transaction with Firefly III
 - `GET /api/firefly/test` - Test Firefly connection
 - `GET /api/firefly/accounts` - List Firefly accounts
 

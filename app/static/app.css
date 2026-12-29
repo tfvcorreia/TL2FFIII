@@ -157,6 +157,9 @@ input, select, textarea {
     background: var(--card); color: var(--text); font: inherit; font-weight: 400;
 }
 textarea { min-height: 88px; resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
+.filters { grid-template-columns: 1fr 1fr auto; align-items: end; gap: 16px; margin-bottom: 16px; }
+.pages { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; }
+.pages a { padding: 8px 0; }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; }
 .setting .panel-head { margin: 0; display: grid; gap: 8px; align-content: start; }
 
@@ -164,6 +167,12 @@ dialog {
     width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 24px; overflow: auto;
     border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: var(--text); overflow-wrap: anywhere;
 }
+dialog.wide { width: min(720px, calc(100vw - 32px)); }
+dialog.wide .actions { margin-top: 20px; }
+dialog table { margin-top: 16px; table-layout: fixed; }
+dialog th:first-child { width: 104px; }
+dialog td:first-child { padding-right: 8px; }
+dialog td { vertical-align: top; white-space: pre-line; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 
 .toast {
@@ -182,6 +191,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
     .topbar nav a { padding: 10px 8px; }
     .panel { padding: 16px; margin-bottom: 16px; }
     .setting { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+    .filters { grid-template-columns: minmax(0, 1fr); }
     input, select, textarea { font-size: 16px; }
     .plot { height: 160px; }
 
@@ -199,6 +209,9 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
     .wordmark { font-size: 14px; gap: 6px; }
     .topbar-inner { gap: 4px; }
     .topbar nav { gap: 0; font-size: 14px; }
+    .topbar nav a { padding: 10px 6px; }
+    dialog th:first-child { width: 88px; }
+    dialog td { padding-right: 8px; font-size: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

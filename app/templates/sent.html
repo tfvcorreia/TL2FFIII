@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Sent{% endblock %}
+
+{% set results = {
+    'created': ('good', 'Added'),
+    'duplicate': ('off', 'Already there'),
+    'deleted_by_rule': ('warn', 'Deleted by a rule'),
+    'marked': ('off', 'Marked by you'),
+    'processing': ('bad', 'Needs review'),
+} %}
+
+{% block content %}
+<section class="headline">
+    <div>
+        <h1>Sent to Firefly III</h1>
+        <p class="secondary">What this app sent for each transaction, newest first. Compare shows what Firefly III holds now, after your rules.</p>
+    </div>
+</section>
+
+<section class="panel">
+    <form class="filters" method="get" action="/sent">
+        <label>Account
+            <select name="account">
+                <option value="">All accounts</option>
+                {% for state in sync_states %}
+                <option value="{{ state.account_id }}" {% if state.account_id == account %}selected{% endif %}>{{ state.account_name or state.account_id }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>Result
+            <select name="result">
+                <option value="">All results</option>
+                {% for key, (_, label) in results.items() %}
+                <option value="{{ key }}" {% if key == result %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button class="btn">Show</button>
+    </form>
+    {% if records %}
+    <table class="stack">
+        <thead><tr><th>Date</th><th>Description</th><th>Account</th><th class="num">Amount</th><th>Payment type</th><th>Result</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+            {% for record in records %}
+            {% set sent = record.transaction_details or {} %}
+            {% set style, label = results['processing' if record.status == 'processing' else record.outcome]|default(('off', 'Not recorded')) %}
+            <tr>
+                <td data-label="Date">{{ (sent.date or '')[:10] or 'Unknown' }}</td>
+                <td data-label="Sent as" class="strong">{{ sent.description or 'Details not saved for this older import' }}</td>
+                <td data-label="Account">{{ account_names.get(record.account_id) or record.provider_name }}</td>
+                <td data-label="Amount" class="num">{% if sent.amount %}{{ '−' if sent.type == 'withdrawal' else '+' }}{{ '%.2f'|format(sent.amount|float) }} {{ sent.currency_code or '' }}{% else %}–{% endif %}</td>
+                <td data-label="Type">{{ (sent.tags or [sent.category_name])[0] or '–' }}</td>
+                <td data-label="Result"><span class="status {{ style }}">{{ label }}</span></td>
+                <td class="row-actions"><button class="btn small" data-compare="{{ record.id }}" aria-label="Compare {{ sent.description or 'older import' }}">Compare</button></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">{{ 'Nothing matches these filters.' if account or result else 'Transactions appear here after the first sync.' }}</p>
+    {% endif %}
+    {% if pages > 1 %}
+    <nav class="pages" aria-label="Pages">
+        <span>{% if number > 1 %}<a href="?{{ {'account': account, 'result': result, 'page': number - 1}|urlencode }}">Newer</a>{% endif %}</span>
+        <span class="secondary">Page {{ number }} of {{ pages }}, {{ total }} transactions</span>
+        <span>{% if number < pages %}<a href="?{{ {'account': account, 'result': result, 'page': number + 1}|urlencode }}">Older</a>{% endif %}</span>
+    </nav>
+    {% endif %}
+</section>
+
+<dialog id="compareDialog" class="wide" aria-labelledby="compareTitle">
+    <h2 id="compareTitle">Sent and stored</h2>
+    <p id="compareText" class="secondary"></p>
+    <table class="compact">
+        <thead><tr><th><span class="sr-only">Field</span></th><th>Sent</th><th>In Firefly III now</th></tr></thead>
+        <tbody id="compareBody"></tbody>
+    </table>
+    <div class="actions end"><button class="btn" data-close>Close</button></div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}<script src="/static/sent.js?v={{ asset_version }}"></script>{% endblock %}

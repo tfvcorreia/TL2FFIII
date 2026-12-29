@@ -14,18 +14,6 @@ logger = logging.getLogger(__name__)
 DELETED_BY_RULE_ERROR = "200032: Cannot find transaction"
 
 
-def reconciliation_details(transaction: Dict) -> Dict:
-    fields = (
-        "date",
-        "description",
-        "amount",
-        "currency_code",
-        "type",
-        "tags",
-    )
-    return {field: transaction[field] for field in fields if field in transaction}
-
-
 class FireflyService:
     """Handles all Firefly III API interactions"""
     
@@ -150,9 +138,23 @@ class FireflyService:
         
         return transaction
     
-    def find_transaction_id(self, external_id: str, account_id: str) -> Optional[str]:
+    def get_transaction(self, transaction_id: str) -> Optional[Dict]:
         """
-        Find a stored transaction by external ID in one Firefly III account
+        Get a stored transaction group, or None if Firefly III no longer has it
+        """
+        response = requests.get(
+            f"{self.base_url}/api/v1/transactions/{transaction_id}",
+            headers=self.headers,
+            timeout=30,
+        )
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()["data"]
+
+    def find_transaction(self, external_id: str, account_id: Optional[str] = None) -> Optional[Dict]:
+        """
+        Find a stored transaction group by external ID, in one Firefly III account if given
         """
         response = requests.get(
             f"{self.base_url}/api/v1/search/transactions",
@@ -163,11 +165,15 @@ class FireflyService:
         response.raise_for_status()
         for group in response.json()["data"]:
             for split in group["attributes"]["transactions"]:
-                if split["external_id"] == external_id and account_id in (
-                    split["source_id"], split["destination_id"]
+                if split["external_id"] == external_id and (
+                    account_id is None or account_id in (split["source_id"], split["destination_id"])
                 ):
-                    return group["id"]
+                    return group
         return None
+
+    def find_transaction_id(self, external_id: str, account_id: str) -> Optional[str]:
+        group = self.find_transaction(external_id, account_id)
+        return group["id"] if group else None
 
     def import_transaction(self, transaction: Dict) -> Dict:
         """
@@ -262,9 +268,10 @@ class FireflyService:
                     db.add(imported)
                 imported.firefly_account_id = firefly_account_id
                 if not imported.transaction_details:
-                    imported.transaction_details = reconciliation_details(tx)
+                    imported.transaction_details = tx
                 if firefly_id:
                     imported.status = "imported"
+                    imported.outcome = "duplicate"
                     imported.firefly_transaction_id = firefly_id
                     imported.error_message = None
                 db.commit()
@@ -324,6 +331,7 @@ class FireflyService:
 
             if imported:
                 imported.status = "imported"
+                imported.outcome = result["status"]
                 if result["status"] == "created":
                     imported.firefly_transaction_id = result["data"].get("data", {}).get("id")
                 db.commit()

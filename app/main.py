@@ -1,11 +1,12 @@
-from fastapi import FastAPI, Depends, HTTPException, Request, Form
+from fastapi import FastAPI, Depends, HTTPException, Query, Request, Form
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 from typing import Dict, List, Optional
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
@@ -252,6 +253,38 @@ def failing_providers(db: Session, providers: List[Provider]) -> List[str]:
     return failing
 
 
+def account_activity(db: Session, today: Optional[date] = None) -> Dict[str, Dict]:
+    """Newest transaction of each account, and whether it has been quiet for unusually long.
+    Accounts of paused or deleted providers are never quiet."""
+    today = today or datetime.utcnow().date()
+    active = {name for name, in db.query(Provider.name).filter(Provider.enabled == True)}
+    day = func.substr(ImportedTransaction.transaction_details["date"].as_string(), 1, 10)
+    days = {}
+    for account_id, value in db.query(ImportedTransaction.account_id, day).filter(day.isnot(None)).distinct():
+        days.setdefault(account_id, set()).add(date.fromisoformat(value))
+
+    activity = {}
+    for state in db.query(SyncState):
+        seen = days.get(state.account_id, set())
+        if state.last_sync_timestamp:
+            seen.add(date.fromisoformat(state.last_sync_timestamp[:10]))
+        if not seen:
+            continue
+        ordered = sorted(seen)
+        gaps = [(later - earlier).days for earlier, later in zip(ordered, ordered[1:])]
+        # Twice the longest usual gap suits both daily spending and monthly savings.
+        # 45 days still allows for a monthly payment that arrives late.
+        limit = min(45, max(7, 2 * max(gaps))) if len(gaps) >= 3 else 45
+        silent = (today - ordered[-1]).days
+        activity[state.account_id] = {
+            "last": ordered[-1],
+            "days": silent,
+            "limit": limit,
+            "quiet": state.provider_name in active and silent > limit,
+        }
+    return activity
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, db: Session = Depends(get_db)):
     """Main dashboard"""
@@ -263,6 +296,7 @@ def index(request: Request, db: Session = Depends(get_db)):
     firefly_connected = firefly_service.test_connection()
     
     history = import_history(db)
+    activity = account_activity(db)
     job = scheduler.get_job("sync_job")
     
     return templates.TemplateResponse(request, "dashboard.html", {
@@ -273,11 +307,49 @@ def index(request: Request, db: Session = Depends(get_db)):
         "recent_logs": recent_logs,
         "firefly_connected": firefly_connected,
         "failing": failing_providers(db, providers),
+        "activity": activity,
+        "quiet": [state for state in sync_states if activity.get(state.account_id, {}).get("quiet")],
         "unresolved_count": db.query(ImportedTransaction).filter_by(status="processing").count(),
         "history": history,
         "history_max": max(day["count"] for day in history) or 1,
         "next_sync": job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None) if job else None,
     })
+
+SENT_PER_PAGE = 50
+
+
+@app.get("/sent", response_class=HTMLResponse)
+def sent_page(
+    request: Request,
+    account: str = "",
+    result: str = "",
+    page: int = Query(1, ge=1, le=100000),
+    db: Session = Depends(get_db),
+):
+    """Every transaction sent to Firefly III, newest first"""
+    sync_states = db.query(SyncState).order_by(SyncState.account_name).all()
+    records = db.query(ImportedTransaction)
+    if account:
+        records = records.filter_by(account_id=account)
+    if result == "processing":
+        records = records.filter_by(status="processing")
+    elif result:
+        records = records.filter_by(status="imported", outcome=result)
+    total = records.count()
+    return templates.TemplateResponse(request, "sent.html", {
+        "page": "sent",
+        "timezone": get_setting(db, "timezone", settings.timezone),
+        "records": records.order_by(ImportedTransaction.created_at.desc(), ImportedTransaction.id.desc())
+            .offset((page - 1) * SENT_PER_PAGE).limit(SENT_PER_PAGE).all(),
+        "total": total,
+        "number": page,
+        "pages": max(1, -(-total // SENT_PER_PAGE)),
+        "account": account,
+        "result": result,
+        "sync_states": sync_states,
+        "account_names": {state.account_id: state.account_name for state in sync_states},
+    })
+
 
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, db: Session = Depends(get_db)):
@@ -394,11 +466,63 @@ def get_unresolved_transaction(import_id: int, db: Session) -> ImportedTransacti
     return record
 
 
+def comparable(transaction: Dict, own_account: Optional[str] = None) -> Dict[str, str]:
+    """The fields of a sent or stored transaction, written the same way for both"""
+    amount = transaction.get("amount")
+    return {
+        "Type": (transaction.get("type") or "").capitalize(),
+        "Date": (transaction.get("date") or "")[:10],
+        "Amount": f"{Decimal(str(amount)):.2f} {transaction.get('currency_code') or ''}".strip() if amount else "",
+        "Description": transaction.get("description") or "",
+        "From": transaction.get("source_name") or (own_account if transaction.get("type") == "withdrawal" else "") or "",
+        "To": transaction.get("destination_name") or (own_account if transaction.get("type") == "deposit" else "") or "",
+        "Category": transaction.get("category_name") or "",
+        "Budget": transaction.get("budget_name") or "",
+        "Tags": ", ".join(transaction.get("tags") or []),
+        "Notes": transaction.get("notes") or "",
+    }
+
+
+@app.get("/api/imported-transactions/{import_id}/compare")
+def compare_with_firefly(import_id: int, db: Session = Depends(get_db)):
+    """What was sent for one transaction beside what Firefly III holds now"""
+    record = db.query(ImportedTransaction).filter_by(id=import_id).first()
+    if not record:
+        raise HTTPException(404, "Import not found")
+    try:
+        if record.firefly_transaction_id:
+            group = firefly_service.get_transaction(record.firefly_transaction_id)
+        else:
+            group = firefly_service.find_transaction(record.external_id, record.firefly_account_id)
+    except (requests.RequestException, KeyError, ValueError) as e:
+        logger.warning("Could not read transaction %s from Firefly III: %s", record.external_id, e)
+        raise HTTPException(502, "Firefly III did not give a usable answer. Try again.")
+
+    stored = None
+    if group:
+        splits = group["attributes"]["transactions"]
+        stored = next((s for s in splits if s.get("external_id") == record.external_id), splits[0])
+    state = db.query(SyncState).filter_by(account_id=record.account_id).first()
+    sent = comparable(record.transaction_details, state and state.account_name) if record.transaction_details else {}
+    now = comparable(stored) if stored else {}
+    return {
+        "in_firefly": bool(stored),
+        "sent_saved": bool(sent),
+        "outcome": record.outcome,
+        "fields": [
+            {"name": name, "sent": sent.get(name, ""), "stored": now.get(name, "")}
+            for name in comparable({})
+            if sent.get(name) or now.get(name)
+        ],
+    }
+
+
 @app.post("/api/imported-transactions/{import_id}/mark-imported")
 def mark_imported_transaction(import_id: int, db: Session = Depends(get_db)):
     """Record that an unresolved transaction was verified in Firefly III."""
     record = get_unresolved_transaction(import_id, db)
     record.status = "imported"
+    record.outcome = "marked"
     db.commit()
     return {"status": "imported", "id": import_id}
 

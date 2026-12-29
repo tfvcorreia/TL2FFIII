@@ -3,7 +3,7 @@ import unittest
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from app.services.firefly import FireflyService, reconciliation_details
+from app.services.firefly import FireflyService
 
 
 def convert(**fields):
@@ -18,7 +18,6 @@ class TransactionConversionTests(unittest.TestCase):
 
         self.assertEqual(transaction["tags"], ["PURCHASE"])
         self.assertNotIn("category_name", transaction)
-        self.assertEqual(reconciliation_details(transaction)["tags"], ["PURCHASE"])
 
     def test_merchant_is_the_destination_of_a_withdrawal(self):
         transaction = convert(transaction_type="DEBIT", merchant_name=" Corner Shop ")
