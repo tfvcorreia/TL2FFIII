@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+
+{% macro time(value) %}<time datetime="{{ value.isoformat() }}Z">{{ value.strftime('%Y-%m-%d %H:%M') }} UTC</time>{% endmacro %}
+
+{% block content %}
+<section class="headline">
+    <div>
+        <h1>
+            {% if not firefly_connected %}Firefly III is not connected
+            {% elif not providers %}Add your first bank
+            {% elif failing %}{{ failing|join(', ') }} did not fully sync
+            {% elif unresolved_count %}{{ unresolved_count }} import{{ '' if unresolved_count == 1 else 's' }} to review
+            {% elif not recent_logs %}Ready for the first sync
+            {% else %}Everything is synced{% endif %}
+        </h1>
+        <p class="secondary">
+            {% if not firefly_connected %}<a href="/settings">Check the address and token in Settings</a>
+            {% else %}
+                {% if recent_logs %}Last sync {{ time(recent_logs[0].timestamp) }}{% else %}No syncs yet{% endif %}{% if next_sync %}, next {{ time(next_sync) }}{% endif %}
+            {% endif %}
+        </p>
+    </div>
+    <div class="actions">
+        <button class="btn" data-action="add-provider">Add provider</button>
+        <button class="btn primary" data-action="sync-all" {% if not providers %}disabled{% endif %}>Sync now</button>
+    </div>
+</section>
+
+<section class="panel" id="unresolvedImportsSection" hidden>
+    <div class="panel-head">
+        <h2>Imports to review <span class="muted" id="unresolvedImportCount"></span></h2>
+        <p class="secondary">Look for each one in Firefly III first. Choose “Already in Firefly” only if it is there, and “Allow retry” only if it is not.</p>
+    </div>
+    <p id="unresolvedImportsError" class="error-text" role="alert" hidden></p>
+    <div id="unresolvedImportsBody"></div>
+</section>
+
+<section class="panel">
+    <div class="panel-head split">
+        <div>
+            <h2>New transactions</h2>
+            <p class="secondary">Sent to Firefly III each day, last {{ history|length }} days</p>
+        </div>
+        <p class="total"><strong>{{ history|sum(attribute='count') }}</strong> <span class="secondary">in total</span></p>
+    </div>
+    <div class="chart" aria-hidden="true">
+        <span class="chart-max">{{ history_max }}</span>
+        <div class="plot">
+            {% for day in history %}
+            <div class="day" data-tip="{{ day.date.strftime('%a %-d %b') }}: {{ day.count }} new{% if day.failures %}, {{ day.failures }} failed sync{{ '' if day.failures == 1 else 's' }}{% endif %}">
+                {% if day.count %}<span class="bar" style="height: {{ (100 * day.count / history_max)|round(1) }}%"></span>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <div class="days">
+            {% for day in history %}
+            <div>{% if day.failures %}<span class="failed-mark">×</span>{% endif %}{% if loop.revindex0 % 7 == 0 %}<span class="day-label">{{ day.date.strftime('%-d %b') }}</span>{% endif %}</div>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="chart-foot">
+        <span class="secondary"><span class="failed-mark" aria-hidden="true">×</span> Day with a failed sync</span>
+        <details>
+            <summary>Show as table</summary>
+            <table class="compact">
+                <thead><tr><th>Day (UTC)</th><th class="num">New</th><th class="num">Failed syncs</th></tr></thead>
+                <tbody>
+                    {% for day in history|reverse %}
+                    <tr><td>{{ day.date.strftime('%a %-d %b') }}</td><td class="num">{{ day.count }}</td><td class="num">{{ day.failures }}</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </details>
+    </div>
+</section>
+
+<section class="panel">
+    <div class="panel-head"><h2>Providers <span class="muted">{{ providers|length }}</span></h2></div>
+    {% if providers %}
+    <table class="stack">
+        <thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Added</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+            {% for provider in providers %}
+            <tr data-provider-id="{{ provider.id }}" data-provider-name="{{ provider.name }}">
+                <td class="strong">{{ provider.name }}</td>
+                <td data-label="Type">{{ 'Credit cards' if provider.provider_type == 'cards' else 'Bank accounts' }}</td>
+                <td data-label="Status">
+                    {% if not provider.enabled %}<span class="status off">Paused</span>
+                    {% elif provider.name in failing %}<span class="status bad">Last sync incomplete</span>
+                    {% else %}<span class="status good">On</span>{% endif %}
+                </td>
+                <td data-label="Added">{{ time(provider.created_at) }}</td>
+                <td class="row-actions">
+                    <button class="btn small" data-action="sync">Sync</button>
+                    <button class="btn small" data-action="toggle">{{ 'Pause' if provider.enabled else 'Resume' }}</button>
+                    <button class="btn small" data-action="reauth">Renew token</button>
+                    <button class="btn small danger" data-action="delete">Delete</button>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No providers yet. Add one with the tokens from TrueLayer to start importing.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-head"><h2>Accounts <span class="muted">{{ sync_states|length }}</span></h2></div>
+    {% if sync_states %}
+    <table class="stack">
+        <thead><tr><th>Account</th><th>Provider</th><th class="num">Transactions</th><th>Last sync</th></tr></thead>
+        <tbody>
+            {% for state in sync_states %}
+            <tr>
+                <td class="strong">{{ state.account_name or state.account_id }}</td>
+                <td data-label="Provider">{{ state.provider_name }}</td>
+                <td data-label="Transactions" class="num">{{ state.transaction_count }}</td>
+                <td data-label="Last sync">{% if state.last_sync_at %}{{ time(state.last_sync_at) }}{% else %}Never{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">Accounts appear here after the first sync.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-head"><h2>Recent syncs</h2></div>
+    {% if recent_logs %}
+    <table class="stack">
+        <thead><tr><th>Time</th><th>Provider</th><th>Result</th><th class="num">New</th><th>Message</th></tr></thead>
+        <tbody>
+            {% for log in recent_logs %}
+            <tr>
+                <td class="strong">{{ time(log.timestamp) }}</td>
+                <td data-label="Provider">{{ log.provider_name or 'All' }}</td>
+                <td data-label="Result">
+                    {% if log.status == 'success' %}<span class="status good">Synced</span>
+                    {% elif log.status == 'partial' %}<span class="status warn">Partly synced</span>
+                    {% else %}<span class="status bad">Failed</span>{% endif %}
+                </td>
+                <td data-label="New" class="num">{{ log.transactions_synced }}</td>
+                <td data-label="Message" class="message">{{ log.error_message or '–' }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No syncs yet.</p>
+    {% endif %}
+</section>
+
+<dialog id="addProviderDialog" aria-labelledby="addProviderTitle">
+    <form id="addProviderForm">
+        <h2 id="addProviderTitle">Add provider</h2>
+        <label>Name
+            <input type="text" name="name" required autocomplete="off">
+            <small>The bank’s name, such as Lloyds or Amex</small>
+        </label>
+        <label>Type
+            <select name="provider_type" required>
+                <option value="accounts">Bank accounts</option>
+                <option value="cards">Credit cards</option>
+            </select>
+        </label>
+        <label>Access token
+            <textarea name="access_token" required autocomplete="off" spellcheck="false"></textarea>
+        </label>
+        <label>Refresh token
+            <textarea name="refresh_token" required autocomplete="off" spellcheck="false"></textarea>
+        </label>
+        <p class="error-text" role="alert" hidden></p>
+        <div class="actions end">
+            <button type="button" class="btn" data-close>Cancel</button>
+            <button type="submit" class="btn primary">Add provider</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="reauthDialog" aria-labelledby="reauthTitle">
+    <form id="reauthForm">
+        <h2 id="reauthTitle">Renew token for <span id="reauthProviderName"></span></h2>
+        <p class="secondary">Get a new refresh token from the <a href="https://console.truelayer.com/" target="_blank" rel="noopener">TrueLayer console</a>. It is checked before it is saved.</p>
+        <label>Refresh token
+            <textarea name="refresh_token" required autocomplete="off" spellcheck="false"></textarea>
+        </label>
+        <p class="error-text" role="alert" hidden></p>
+        <div class="actions end">
+            <button type="button" class="btn" data-close>Cancel</button>
+            <button type="submit" class="btn primary">Renew token</button>
+        </div>
+    </form>
+</dialog>
+{% endblock %}
+
+{% block scripts %}<script src="/static/dashboard.js?v={{ asset_version }}"></script>{% endblock %}
