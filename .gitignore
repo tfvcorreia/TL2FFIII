@@ -1,0 +1,13 @@
+# Secrets and local data
+.env
+data/
+*.db
+*.db-*
+*.db.before-upgrade-*
+*.csv
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
