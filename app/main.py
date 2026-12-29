@@ -2,9 +2,11 @@ from fastapi import FastAPI, Depends, HTTPException, Request, Form
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 from typing import Dict, List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 import logging
@@ -27,6 +29,10 @@ app = FastAPI(title="TrueLayer to Firefly III Integration")
 
 # Setup templates
 templates = Jinja2Templates(directory="app/templates")
+
+# Setup styles and scripts; the version makes browsers fetch them again after an update
+app.mount("/static", StaticFiles(directory="app/static"), name="static")
+templates.env.globals["asset_version"] = int(max(f.stat().st_mtime for f in Path("app/static").iterdir()))
 
 # Initialize services
 truelayer_service = TrueLayerService()
@@ -214,6 +220,38 @@ def shutdown_event():
 # WEB UI ROUTES
 # ============================================================================
 
+def import_history(db: Session, days: int = 30) -> List[Dict]:
+    """New transactions and failed syncs for each of the last days, in UTC"""
+    today = datetime.utcnow().date()
+    dates = [today - timedelta(days=days - 1 - i) for i in range(days)]
+    day = func.date(SyncLog.timestamp)
+    totals = {
+        str(date): (count or 0, failures)
+        for date, count, failures in db.query(
+            day,
+            func.sum(SyncLog.transactions_synced),
+            func.sum(case((SyncLog.status == "success", 0), else_=1)),
+        ).filter(SyncLog.timestamp >= datetime.combine(dates[0], datetime.min.time())).group_by(day)
+    }
+    history = []
+    for date in dates:
+        count, failures = totals.get(str(date), (0, 0))
+        history.append({"date": date, "count": count, "failures": failures})
+    return history
+
+
+def failing_providers(db: Session, providers: List[Provider]) -> List[str]:
+    """Names of enabled providers whose latest sync did not fully succeed"""
+    failing = []
+    for provider in providers:
+        latest = db.query(SyncLog).filter(SyncLog.provider_name == provider.name).order_by(
+            SyncLog.timestamp.desc()
+        ).first()
+        if provider.enabled and latest and latest.status != "success":
+            failing.append(provider.name)
+    return failing
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request, db: Session = Depends(get_db)):
     """Main dashboard"""
@@ -224,18 +262,30 @@ def index(request: Request, db: Session = Depends(get_db)):
     # Test Firefly connection
     firefly_connected = firefly_service.test_connection()
     
-    return templates.TemplateResponse("base.html", {
-        "request": request,
+    history = import_history(db)
+    job = scheduler.get_job("sync_job")
+    
+    return templates.TemplateResponse(request, "dashboard.html", {
+        "page": "dashboard",
+        "timezone": get_setting(db, "timezone", settings.timezone),
         "providers": providers,
         "sync_states": sync_states,
         "recent_logs": recent_logs,
-        "firefly_connected": firefly_connected
+        "firefly_connected": firefly_connected,
+        "failing": failing_providers(db, providers),
+        "unresolved_count": db.query(ImportedTransaction).filter_by(status="processing").count(),
+        "history": history,
+        "history_max": max(day["count"] for day in history) or 1,
+        "next_sync": job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None) if job else None,
     })
 
 @app.get("/settings", response_class=HTMLResponse)
-async def settings_page(request: Request):
+def settings_page(request: Request, db: Session = Depends(get_db)):
     """Settings page"""
-    return templates.TemplateResponse("settings.html", {"request": request})
+    return templates.TemplateResponse(request, "settings.html", {
+        "page": "settings",
+        "timezone": get_setting(db, "timezone", settings.timezone),
+    })
 
 # ============================================================================
 # API ROUTES - PROVIDERS
@@ -497,13 +547,21 @@ async def get_settings(db: Session = Depends(get_db)):
     }
 
 
+def firefly_token_for(db: Session, firefly_url: str, token: str) -> str:
+    """The given token, or the saved one if none was given and the address is unchanged.
+    The saved token must never go to a new address."""
+    if not token and firefly_url == (get_setting(db, "firefly_url") or "").rstrip('/'):
+        return get_setting(db, "firefly_token") or ""
+    return token
+
+
 @app.post("/api/settings/test-firefly")
-async def test_firefly_settings(request: Request):
+async def test_firefly_settings(request: Request, db: Session = Depends(get_db)):
     """Test Firefly III connection with provided settings"""
     try:
         data = await request.json()
         firefly_url = data.get("firefly_url", "").rstrip('/')
-        firefly_token = data.get("firefly_token", "")
+        firefly_token = firefly_token_for(db, firefly_url, data.get("firefly_token", "").strip())
         
         if not firefly_url or not firefly_token:
             return {"success": False, "error": "URL and token are required"}
@@ -537,7 +595,9 @@ async def save_firefly_settings(request: Request, db: Session = Depends(get_db))
         data = await request.json()
         
         firefly_url = data.get("firefly_url", "").rstrip('/')
-        firefly_token = data.get("firefly_token", "")
+        firefly_token = firefly_token_for(db, firefly_url, data.get("firefly_token", "").strip())
+        if not firefly_url or not firefly_token:
+            raise HTTPException(400, "The address and token are both required")
         
         set_setting(db, "firefly_url", firefly_url)
         set_setting(db, "firefly_token", firefly_token)
@@ -552,6 +612,8 @@ async def save_firefly_settings(request: Request, db: Session = Depends(get_db))
         }
         
         return {"status": "success"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to save Firefly settings: {str(e)}")
         raise HTTPException(500, str(e))

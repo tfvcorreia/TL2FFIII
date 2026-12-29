@@ -1,0 +1,60 @@
+const fireflyForm = document.getElementById('fireflyForm');
+const truelayerForm = document.getElementById('truelayerForm');
+const appSettingsForm = document.getElementById('appSettingsForm');
+
+async function checkFirefly() {
+    const status = document.getElementById('fireflyStatus');
+    try {
+        const { connected } = await request('/api/firefly/test');
+        status.className = connected ? 'status good' : 'status bad';
+        status.textContent = connected ? 'Connected' : 'Not connected';
+    } catch {
+        status.className = 'status bad';
+        status.textContent = 'Could not check';
+    }
+}
+
+async function loadSettings() {
+    try {
+        const saved = await request('/api/settings');
+        fireflyForm.elements.firefly_url.value = saved.firefly_url || '';
+        if (saved.firefly_token) {
+            document.getElementById('tokenHelp').textContent = 'A token is saved. Leave this empty to keep it, or paste a new one. Changing the address needs the token again.';
+        }
+        truelayerForm.elements.truelayer_client_id.value = saved.truelayer_client_id || '';
+        appSettingsForm.elements.sync_interval.value = saved.sync_interval;
+        appSettingsForm.elements.timezone.value = saved.timezone;
+    } catch (failure) {
+        showToast(`Could not load settings: ${failure.message}`);
+    }
+}
+
+onSubmit(fireflyForm, 'Saving…', async data => {
+    await sendJson('/api/settings/firefly', Object.fromEntries(data));
+    reloadWithToast('Firefly III settings saved');
+});
+
+onSubmit(truelayerForm, 'Saving…', async data => {
+    await sendJson('/api/settings/truelayer', Object.fromEntries(data));
+    showToast('TrueLayer settings saved');
+});
+
+onSubmit(appSettingsForm, 'Saving…', async data => {
+    await sendJson('/api/settings/app', Object.fromEntries(data));
+    showToast('Schedule saved');
+});
+
+document.getElementById('testFirefly').addEventListener('click', event => {
+    if (!fireflyForm.reportValidity()) return;
+    whileBusy(event.target, 'Testing…', async () => {
+        try {
+            const result = await sendJson('/api/settings/test-firefly', Object.fromEntries(new FormData(fireflyForm)));
+            showToast(result.success ? 'Connection works' : `Connection failed: ${result.error}`);
+        } catch (failure) {
+            showToast(failure.message);
+        }
+    });
+});
+
+loadSettings();
+checkFirefly();
