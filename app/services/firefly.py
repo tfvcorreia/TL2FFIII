@@ -3,13 +3,15 @@ import logging
 import requests
 from typing import Dict, List, Optional
 from datetime import datetime
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import ImportedTransaction
 
 
 logger = logging.getLogger(__name__)
+
+# Firefly answers with this error when a rule deletes a transaction as it is stored.
+DELETED_BY_RULE_ERROR = "200032: Cannot find transaction"
 
 
 def reconciliation_details(transaction: Dict) -> Dict:
@@ -56,7 +58,8 @@ class FireflyService:
         response = requests.get(
             f"{self.base_url}/api/v1/accounts",
             headers=self.headers,
-            params={"type": account_type}
+            params={"type": account_type},
+            timeout=30,
         )
         
         if response.status_code != 200:
@@ -78,7 +81,8 @@ class FireflyService:
         response = requests.post(
             f"{self.base_url}/api/v1/accounts",
             headers=self.headers,
-            json=payload
+            json=payload,
+            timeout=30,
         )
         
         if response.status_code not in [200, 201]:
@@ -136,6 +140,25 @@ class FireflyService:
         
         return transaction
     
+    def find_transaction_id(self, external_id: str, account_id: str) -> Optional[str]:
+        """
+        Find a stored transaction by external ID in one Firefly III account
+        """
+        response = requests.get(
+            f"{self.base_url}/api/v1/search/transactions",
+            headers=self.headers,
+            params={"query": f'external_id_is:"{external_id}"'},
+            timeout=30,
+        )
+        response.raise_for_status()
+        for group in response.json()["data"]:
+            for split in group["attributes"]["transactions"]:
+                if split["external_id"] == external_id and account_id in (
+                    split["source_id"], split["destination_id"]
+                ):
+                    return group["id"]
+        return None
+
     def import_transaction(self, transaction: Dict) -> Dict:
         """
         Import a single transaction to Firefly III
@@ -146,12 +169,15 @@ class FireflyService:
             "transactions": [transaction]
         }
         
-        response = requests.post(
-            f"{self.base_url}/api/v1/transactions",
-            headers=self.headers,
-            json=payload,
-            timeout=30,
-        )
+        try:
+            response = requests.post(
+                f"{self.base_url}/api/v1/transactions",
+                headers=self.headers,
+                json=payload,
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            return {"status": "no_response", "message": f"No response from Firefly III: {e}"}
         
         if response.status_code in [200, 201]:
             return {"status": "created", "data": response.json()}
@@ -162,6 +188,8 @@ class FireflyService:
                 error_data = {}
             if "duplicate" in json.dumps(error_data).lower():
                 return {"status": "duplicate", "data": error_data}
+        elif DELETED_BY_RULE_ERROR in response.text:
+            return {"status": "deleted_by_rule"}
 
         return {
             "status": "error",
@@ -184,6 +212,7 @@ class FireflyService:
             "total": len(transactions),
             "created": 0,
             "duplicates": 0,
+            "deleted_by_rule": 0,
             "errors": 0,
             "unresolved": 0,
             "untracked": 0,
@@ -194,30 +223,47 @@ class FireflyService:
             external_id = tx.get("external_id")
             imported = None
             if external_id:
-                imported = ImportedTransaction(
+                firefly_account_id = tx.get("source_id") or tx.get("destination_id")
+                imported = db.query(ImportedTransaction).filter_by(
                     provider_name=provider_name,
                     account_id=source_account_id,
                     external_id=str(external_id),
-                    status="processing",
-                    transaction_details=reconciliation_details(tx),
-                )
-                db.add(imported)
+                ).first()
+                if imported and imported.status == "imported":
+                    summary["duplicates"] += 1
+                    continue
+
+                # Catches imports the local records miss: timeouts, a renamed or
+                # reconnected provider, and imports older than those records.
                 try:
-                    db.commit()
-                except IntegrityError:
-                    db.rollback()
-                    existing = db.query(ImportedTransaction).filter_by(
+                    firefly_id = self.find_transaction_id(str(external_id), firefly_account_id)
+                except (requests.RequestException, KeyError, ValueError) as e:
+                    logger.warning("Could not look up transaction %s in Firefly III: %s", external_id, e)
+                    firefly_id = None
+
+                is_new = imported is None
+                if is_new:
+                    imported = ImportedTransaction(
                         provider_name=provider_name,
                         account_id=source_account_id,
                         external_id=str(external_id),
-                    ).first()
-                    if existing and existing.status == "imported":
-                        summary["duplicates"] += 1
-                        continue
-                    if existing and not existing.transaction_details:
-                        existing.transaction_details = reconciliation_details(tx)
-                        db.commit()
-                    # shortcut: ambiguous API outcomes require manual reconciliation until Firefly can look up external IDs reliably.
+                        status="processing",
+                    )
+                    db.add(imported)
+                imported.firefly_account_id = firefly_account_id
+                if not imported.transaction_details:
+                    imported.transaction_details = reconciliation_details(tx)
+                if firefly_id:
+                    imported.status = "imported"
+                    imported.firefly_transaction_id = firefly_id
+                    imported.error_message = None
+                db.commit()
+
+                if firefly_id:
+                    summary["duplicates"] += 1
+                    continue
+                if not is_new:
+                    # shortcut: an import missing from Firefly needs manual reconciliation, until rule-deleted transactions can be looked up.
                     error_message = (
                         f"Import for provider {provider_name}, account {source_account_id}, "
                         f"transaction {external_id} is unresolved; it was not sent to Firefly again."
@@ -246,7 +292,10 @@ class FireflyService:
                     summary["untracked"] += 1
             elif result["status"] == "duplicate":
                 summary["duplicates"] += 1
+            elif result["status"] == "deleted_by_rule":
+                summary["deleted_by_rule"] += 1
             else:
+                logger.error("Firefly III did not import transaction %s: %s", external_id, result.get("message"))
                 summary["errors"] += 1
                 summary["error_details"].append({
                     "transaction": tx,
@@ -255,10 +304,18 @@ class FireflyService:
                 if imported and result.get("status_code", 500) < 500:
                     db.delete(imported)
                     db.commit()
+                elif imported:
+                    imported.error_message = str(result.get("message"))[:500]
+                    db.commit()
+                if result["status"] == "no_response":
+                    # Later transactions would only time out too; the next sync sends them.
+                    break
                 continue
 
             if imported:
                 imported.status = "imported"
+                if result["status"] == "created":
+                    imported.firefly_transaction_id = result["data"].get("data", {}).get("id")
                 db.commit()
         
         return summary

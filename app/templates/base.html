@@ -336,6 +336,7 @@
         }
 
         .unresolved-field[data-field="description"],
+        .unresolved-field[data-field="error"],
         .unresolved-field[data-field="transaction_id"] {
             grid-column: 1 / -1;
         }
@@ -570,7 +571,7 @@
                             {% if log.status == 'success' %}
                             <span class="badge badge-success">Success</span>
                             {% else %}
-                            <span class="badge badge-error">Error</span>
+                            <span class="badge badge-error">{{ 'Partial' if log.status == 'partial' else 'Error' }}</span>
                             {% endif %}
                         </td>
                         <td>{{ log.transactions_synced }}</td>
@@ -686,6 +687,7 @@
                         ['Amount', 'amount', amount],
                         ['Transaction ID', 'transaction_id', record.external_id],
                         ['Recorded', 'recorded', record.created_at || 'Unknown'],
+                        ['Firefly III Error', 'error', record.error_message || 'Not recorded'],
                     ]) {
                         const item = document.createElement('div');
                         item.className = 'unresolved-field';

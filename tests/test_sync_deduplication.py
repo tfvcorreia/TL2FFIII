@@ -21,6 +21,9 @@ class SyncDeduplicationTests(unittest.TestCase):
         self.engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(self.engine)
         self.db = sessionmaker(bind=self.engine)()
+        lookup = patch.object(FireflyService, "find_transaction_id", return_value=None)
+        lookup.start()
+        self.addCleanup(lookup.stop)
 
     def tearDown(self):
         self.db.close()

@@ -55,6 +55,9 @@ class ImportedTransaction(Base):
     external_id = Column(String, nullable=False)
     status = Column(String, nullable=False, default="processing")
     transaction_details = Column(JSON, nullable=True)
+    firefly_transaction_id = Column(String, nullable=True)
+    firefly_account_id = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

@@ -9,6 +9,14 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class AccountSyncError(RuntimeError):
+    """Raised after a provider sync in which one or more accounts failed"""
+
+    def __init__(self, message: str, summary: Dict):
+        super().__init__(message)
+        self.summary = summary
+
+
 class TrueLayerService:
     """Handles all TrueLayer API interactions"""
     
@@ -30,7 +38,8 @@ class TrueLayerService:
                 "client_id": self.client_id,
                 "client_secret": self.client_secret,
                 "refresh_token": refresh_token
-            }
+            },
+            timeout=30,
         )
         
         if response.status_code != 200:
@@ -92,7 +101,7 @@ class TrueLayerService:
         url = f"{self.api_base}/{endpoint}"
         
         logger.info(f"Fetching {endpoint} from {url}")
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=30)
         
         if response.status_code != 200:
             error_detail = response.text
@@ -126,7 +135,7 @@ class TrueLayerService:
         
         headers = {"Authorization": f"Bearer {access_token}"}
         logger.info(f"Fetching transactions from {url}")
-        response = requests.get(url, headers=headers)
+        response = requests.get(url, headers=headers, timeout=60)
         
         if response.status_code != 200:
             error_detail = response.text
@@ -150,6 +159,7 @@ class TrueLayerService:
         """
         Sync all accounts for a provider
         Returns summary of sync operation
+        Raises AccountSyncError once every account was tried, if any failed
         """
         summary = {
             "provider": provider.name,
@@ -166,73 +176,82 @@ class TrueLayerService:
             # Fetch all accounts
             accounts = self.get_accounts(access_token, provider.provider_type)
             
+            failures = []
             for account in accounts:
                 account_id = account.get("account_id")
                 account_name = account.get("display_name", f"{provider.name}_account")
-                
-                # Get or create sync state
-                sync_state = db.query(SyncState).filter(
-                    SyncState.account_id == account_id
-                ).first()
-                
-                if not sync_state:
-                    sync_state = SyncState(
-                        account_id=account_id,
-                        provider_name=provider.name,
-                        account_name=account_name
-                    )
-                    db.add(sync_state)
-                    db.flush()
-                
-                # Fetch transactions (incremental if we have a last sync)
-                transactions = self.get_transactions(
-                    access_token,
-                    account_id,
-                    provider.provider_type,
-                    sync_state.last_sync_timestamp
-                )
-                
-                imported_count = 0
-                if transactions:
-                    firefly_result = sync_transactions(
-                        account_id, account_name, transactions
-                    )
-                    if firefly_result.get("errors", 0):
-                        unresolved = firefly_result.get("unresolved", 0)
-                        rejected = firefly_result["errors"] - unresolved
-                        if unresolved and not rejected:
-                            message = f"{unresolved} unresolved import(s) for account {account_name}."
-                        elif unresolved:
-                            message = (
-                                f"Firefly rejected {rejected} transaction(s) and found "
-                                f"{unresolved} unresolved import(s) for account {account_name}."
-                            )
-                        else:
-                            message = (
-                                f"Firefly rejected {firefly_result['errors']} transaction(s) "
-                                f"for account {account_name}."
-                            )
-                        raise RuntimeError(message)
 
-                    imported_count = firefly_result.get("created", 0)
-                    # Update sync state with newest timestamp
-                    newest_timestamp = max(tx["timestamp"] for tx in transactions)
-                    sync_state.last_sync_timestamp = newest_timestamp
-                    sync_state.last_sync_at = datetime.utcnow()
-                    sync_state.transaction_count += imported_count
-                    sync_state.last_sync_details = firefly_result
-                    
-                    summary["transactions_synced"] += imported_count
+                try:
+                    # Get or create sync state
+                    sync_state = db.query(SyncState).filter(
+                        SyncState.account_id == account_id
+                    ).first()
                 
-                summary["accounts_processed"] += 1
-                summary["accounts"].append({
-                    "id": account_id,
-                    "name": account_name,
-                    "transactions": imported_count,
-                    "duplicates": firefly_result.get("duplicates", 0) if transactions else 0,
-                })
-            
-            db.commit()
+                    if not sync_state:
+                        sync_state = SyncState(
+                            account_id=account_id,
+                            provider_name=provider.name,
+                            account_name=account_name
+                        )
+                        db.add(sync_state)
+                        db.flush()
+                
+                    # Fetch transactions (incremental if we have a last sync)
+                    transactions = self.get_transactions(
+                        access_token,
+                        account_id,
+                        provider.provider_type,
+                        sync_state.last_sync_timestamp
+                    )
+                
+                    imported_count = 0
+                    if transactions:
+                        firefly_result = sync_transactions(
+                            account_id, account_name, transactions
+                        )
+                        imported_count = firefly_result.get("created", 0)
+                        summary["transactions_synced"] += imported_count
+                        if firefly_result.get("errors", 0):
+                            unresolved = firefly_result.get("unresolved", 0)
+                            rejected = firefly_result["errors"] - unresolved
+                            if unresolved and not rejected:
+                                message = f"{unresolved} unresolved import(s) for account {account_name}."
+                            elif unresolved:
+                                message = (
+                                    f"Firefly rejected {rejected} transaction(s) and found "
+                                    f"{unresolved} unresolved import(s) for account {account_name}."
+                                )
+                            else:
+                                message = (
+                                    f"Firefly rejected {firefly_result['errors']} transaction(s) "
+                                    f"for account {account_name}."
+                                )
+                            raise RuntimeError(message)
+
+                        # Update sync state with newest timestamp
+                        newest_timestamp = max(tx["timestamp"] for tx in transactions)
+                        sync_state.last_sync_timestamp = newest_timestamp
+                        sync_state.last_sync_at = datetime.utcnow()
+                        sync_state.transaction_count += imported_count
+                        sync_state.last_sync_details = firefly_result
+                
+                    summary["accounts_processed"] += 1
+                    summary["accounts"].append({
+                        "id": account_id,
+                        "name": account_name,
+                        "transactions": imported_count,
+                        "duplicates": firefly_result.get("duplicates", 0) if transactions else 0,
+                    })
+
+                    db.commit()
+                except Exception as e:
+                    logger.error(f"Error syncing account {account_name}: {e}")
+                    db.rollback()
+                    failures.append(str(e))
+
+            if failures:
+                raise AccountSyncError(" ".join(failures), summary)
+
             logger.info(f"Sync completed for {provider.name}: {summary['accounts_processed']} accounts, {summary['transactions_synced']} transactions")
             return summary
             

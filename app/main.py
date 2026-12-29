@@ -9,6 +9,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 import logging
 import json
+import threading
 import requests
 
 from app.database import get_db, init_db, SessionLocal
@@ -33,6 +34,9 @@ firefly_service = FireflyService()
 
 # Background scheduler for automatic syncs
 scheduler = BackgroundScheduler()
+
+# Held while syncing, so scheduled and manual syncs never overlap
+sync_lock = threading.Lock()
 
 
 # ============================================================================
@@ -82,49 +86,67 @@ def sync_provider_to_firefly(db: Session, provider: Provider) -> Dict:
     return truelayer_service.sync_provider(db, provider, import_account)
 
 
-def scheduled_sync():
-    """Background job to sync all enabled providers"""
-    logger.info("Starting scheduled sync...")
-    db = next(get_db())
-    
+def sync_and_log(db: Session, provider: Provider) -> Dict:
+    """Sync one provider and record the outcome. The caller must hold sync_lock."""
+    provider_name = provider.name
     try:
-        providers = db.query(Provider).filter(Provider.enabled == True).all()
-        
-        for provider in providers:
-            try:
-                logger.info(f"Syncing provider: {provider.name}")
-                
-                sync_result = sync_provider_to_firefly(db, provider)
-                logger.info(
-                    "Synced %s new transactions for provider %s",
-                    sync_result["transactions_synced"],
-                    provider.name,
-                )
-                
-                # Log successful sync
-                log = SyncLog(
-                    provider_name=provider.name,
-                    status="success",
-                    transactions_synced=sync_result["transactions_synced"],
-                    details=sync_result
-                )
-                db.add(log)
-                db.commit()
-                
-            except Exception as e:
-                logger.error(f"Error syncing provider {provider.name}: {str(e)}")
-                log = SyncLog(
-                    provider_name=provider.name,
-                    status="error",
-                    error_message=str(e)
-                )
-                db.add(log)
-                db.commit()
-    
+        result = sync_provider_to_firefly(db, provider)
+    except Exception as e:
+        logger.error(f"Error syncing provider {provider_name}: {str(e)}")
+        db.rollback()
+        summary = getattr(e, "summary", {})
+        db.add(SyncLog(
+            provider_name=provider_name,
+            status="partial" if summary.get("accounts_processed") else "error",
+            transactions_synced=summary.get("transactions_synced", 0),
+            error_message=str(e),
+            details=summary
+        ))
+        db.commit()
+        raise
+
+    logger.info(
+        "Synced %s new transactions for provider %s",
+        result["transactions_synced"],
+        provider_name,
+    )
+    db.add(SyncLog(
+        provider_name=provider_name,
+        status="success",
+        transactions_synced=result["transactions_synced"],
+        details=result
+    ))
+    db.commit()
+    return result
+
+
+def scheduled_sync() -> Optional[List[str]]:
+    """
+    Sync all enabled providers
+    Returns the error of each failed provider, or None if a sync was already running
+    """
+    if not sync_lock.acquire(blocking=False):
+        logger.warning("Skipping sync: another sync is still running")
+        return None
+
+    try:
+        logger.info("Starting scheduled sync...")
+        failures = []
+        db = SessionLocal()
+        try:
+            for provider in db.query(Provider).filter(Provider.enabled == True).all():
+                provider_name = provider.name
+                try:
+                    sync_and_log(db, provider)
+                except Exception as e:
+                    failures.append(f"{provider_name}: {e}")
+        finally:
+            db.close()
+
+        logger.info("Scheduled sync completed")
+        return failures
     finally:
-        db.close()
-    
-    logger.info("Scheduled sync completed")
+        sync_lock.release()
 
 
 # ============================================================================
@@ -141,6 +163,7 @@ def startup_event():
     # Without this, truelayer_service/firefly_service silently reset to blank
     # defaults on every restart, even though the DB and UI still show saved values.
     db = SessionLocal()
+    sync_interval = settings.sync_interval_minutes
     try:
         tl_client_id = get_setting(db, "truelayer_client_id")
         tl_client_secret = get_setting(db, "truelayer_client_secret")
@@ -160,6 +183,7 @@ def startup_event():
                 "Content-Type": "application/json",
                 "Accept": "application/json"
             }
+        sync_interval = max(1, int(get_setting(db, "sync_interval", sync_interval)))
         logger.info("Loaded persisted TrueLayer/Firefly settings into live services")
     except Exception as e:
         logger.error(f"Failed to load persisted settings at startup: {e}")
@@ -170,12 +194,12 @@ def startup_event():
     if not scheduler.running:
         scheduler.add_job(
             scheduled_sync,
-            trigger=IntervalTrigger(minutes=settings.sync_interval_minutes),
+            trigger=IntervalTrigger(minutes=sync_interval),
             id="sync_job",
             replace_existing=True
         )
         scheduler.start()
-        logger.info(f"Scheduler started - syncing every {settings.sync_interval_minutes} minutes")
+        logger.info(f"Scheduler started - syncing every {sync_interval} minutes")
 
 
 @app.on_event("shutdown")
@@ -191,7 +215,7 @@ def shutdown_event():
 # ============================================================================
 
 @app.get("/", response_class=HTMLResponse)
-async def index(request: Request, db: Session = Depends(get_db)):
+def index(request: Request, db: Session = Depends(get_db)):
     """Main dashboard"""
     providers = db.query(Provider).all()
     sync_states = db.query(SyncState).all()
@@ -304,6 +328,7 @@ def list_unresolved_transactions(db: Session = Depends(get_db)):
             "account_id": record.account_id,
             "external_id": record.external_id,
             "transaction_details": record.transaction_details,
+            "error_message": record.error_message,
             "created_at": record.created_at.isoformat() if record.created_at else None,
         }
         for record in records
@@ -338,7 +363,7 @@ def release_unresolved_transaction(import_id: int, db: Session = Depends(get_db)
 
 
 @app.put("/api/providers/{provider_id}/reauth")
-async def reauthenticate_provider(
+def reauthenticate_provider(
     provider_id: int,
     refresh_token: str = Form(...),
     db: Session = Depends(get_db)
@@ -374,48 +399,31 @@ async def reauthenticate_provider(
 # ============================================================================
 
 @app.post("/api/sync")
-async def manual_sync(db: Session = Depends(get_db)):
+def manual_sync():
     """Manually trigger a sync"""
-    try:
-        scheduled_sync()
-        return {"status": "success", "message": "Sync completed"}
-    except Exception as e:
-        logger.error(f"Manual sync failed: {str(e)}")
-        raise HTTPException(500, str(e))
+    failures = scheduled_sync()
+    if failures is None:
+        raise HTTPException(409, "A sync is already running")
+    if failures:
+        raise HTTPException(500, " ".join(failures))
+    return {"status": "success", "message": "Sync completed"}
 
 
 @app.post("/api/sync/{provider_id}")
-async def sync_provider(provider_id: int, db: Session = Depends(get_db)):
+def sync_provider(provider_id: int, db: Session = Depends(get_db)):
     """Sync a specific provider"""
     provider = db.query(Provider).filter(Provider.id == provider_id).first()
     if not provider:
         raise HTTPException(404, "Provider not found")
-    
+    if not sync_lock.acquire(blocking=False):
+        raise HTTPException(409, "A sync is already running")
+
     try:
-        result = sync_provider_to_firefly(db, provider)
-        
-        log = SyncLog(
-            provider_name=provider.name,
-            status="success",
-            transactions_synced=result["transactions_synced"],
-            details=result
-        )
-        db.add(log)
-        db.commit()
-        
-        return {"status": "success", "result": result}
+        return {"status": "success", "result": sync_and_log(db, provider)}
     except Exception as e:
-        logger.error(f"Sync failed: {str(e)}")
-        
-        log = SyncLog(
-            provider_name=provider.name,
-            status="error",
-            error_message=str(e)
-        )
-        db.add(log)
-        db.commit()
-        
         raise HTTPException(500, str(e))
+    finally:
+        sync_lock.release()
 
 
 @app.get("/api/sync/status")
@@ -441,7 +449,7 @@ async def sync_status(db: Session = Depends(get_db)):
 # ============================================================================
 
 @app.get("/api/firefly/test")
-async def test_firefly(db: Session = Depends(get_db)):
+def test_firefly(db: Session = Depends(get_db)):
     """Test Firefly III connection using saved settings"""
     firefly_url = get_setting(db, "firefly_url")
     firefly_token = get_setting(db, "firefly_token")
@@ -464,7 +472,7 @@ async def test_firefly(db: Session = Depends(get_db)):
 
 
 @app.get("/api/firefly/accounts")
-async def get_firefly_accounts():
+def get_firefly_accounts():
     """Get Firefly III accounts"""
     try:
         accounts = firefly_service.get_accounts()
@@ -575,6 +583,8 @@ async def save_app_settings(request: Request, db: Session = Depends(get_db)):
         
         if "sync_interval" in data:
             interval = int(data["sync_interval"])
+            if interval < 1:
+                raise HTTPException(400, "Sync interval must be at least 1 minute")
             set_setting(db, "sync_interval", interval)
             
             if scheduler.running:
@@ -590,6 +600,8 @@ async def save_app_settings(request: Request, db: Session = Depends(get_db)):
             set_setting(db, "timezone", data["timezone"])
         
         return {"status": "success"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to save app settings: {str(e)}")
         raise HTTPException(500, str(e))
