@@ -236,6 +236,10 @@ volumes:
 - An interrupted import may be reported as unresolved and is not retried automatically, to avoid creating another duplicate. Use the dashboard's Unresolved Imports section to mark it already imported only after confirming it exists in Firefly, or allow a retry only after confirming it is absent
 - The unresolved-import table shows the transaction date, description, direction, amount, and currency to help match it against bank activity. Older unresolved records may not have these details until TrueLayer returns them in a later sync.
 
+**Payments in another currency:**
+- Firefly saves amounts in the account's own currency and does not convert them. If a bank account shares its name with a Firefly account in a different currency, its transactions go to a separate account, such as `Joint (EUR)`, which is created when first needed
+- Transactions saved in the wrong currency by earlier versions are not moved automatically
+
 ### Performance
 
 **Slow syncs:**

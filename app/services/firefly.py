@@ -78,21 +78,30 @@ class FireflyService:
         
         return response.json()
     
-    def get_or_create_account(self, account_name: str) -> str:
+    def get_or_create_account(self, account_name: str, currency: str = "GBP") -> str:
         """
-        Get or create an asset account in Firefly III
+        Get or create the asset account that holds this currency in Firefly III
         Returns the account ID
+
+        Firefly III saves every amount in the account's own currency, without converting it.
+        A bank can give wallets in several currencies the same name, so a second currency
+        gets its own account, such as "Joint (EUR)".
         """
-        # Search for existing account
-        accounts = self.get_accounts("asset")
+        accounts = {}
+        for account in self.get_accounts("asset"):
+            accounts.setdefault(account["attributes"]["name"], account)
         
-        for account in accounts:
-            if account["attributes"]["name"] == account_name:
+        for name in (account_name, f"{account_name} ({currency})"):
+            account = accounts.get(name)
+            if account is None:
+                result = self.create_account(name, "asset", account_role="defaultAsset", currency_code=currency)
+                return result["data"]["id"]
+            if account["attributes"]["currency_code"] == currency:
                 return account["id"]
         
-        # Create new account if not found
-        result = self.create_account(account_name, "asset")
-        return result["data"]["id"]
+        raise Exception(
+            f"Firefly III account {name} is not in {currency}. Change its currency, then sync again."
+        )
     
     def convert_transaction(
         self,
@@ -349,19 +358,23 @@ class FireflyService:
         """
         Sync TrueLayer transactions to Firefly III
         """
-        # Get or create the Firefly account
-        account_id = self.get_or_create_account(firefly_account_name)
-        
         # Firefly III refuses zero amounts, which would fail the account on every sync
         skipped = [tx for tx in truelayer_transactions if tx.get("amount") == 0]
         if skipped:
             logger.info("Skipped %s zero-amount transaction(s) for account %s", len(skipped), firefly_account_name)
         
+        to_import = [tx for tx in truelayer_transactions if tx.get("amount") != 0]
+        account_ids = {
+            currency: self.get_or_create_account(firefly_account_name, currency)
+            for currency in sorted({tx.get("currency", "GBP") for tx in to_import})
+        }
+        
         # Convert transactions
         firefly_transactions = [
-            self.convert_transaction(tx, account_id, provider_name, firefly_account_name)
-            for tx in truelayer_transactions
-            if tx.get("amount") != 0
+            self.convert_transaction(
+                tx, account_ids[tx.get("currency", "GBP")], provider_name, firefly_account_name
+            )
+            for tx in to_import
         ]
         
         # Import to Firefly
