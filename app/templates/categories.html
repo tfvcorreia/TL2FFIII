@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Categories{% endblock %}
+
+{% block content %}
+<section class="headline">
+    <div>
+        <h1>Payments without a category</h1>
+        <p class="secondary">Payments from the last {{ days }} days that your Firefly III rules did not sort. Nothing changes until you save one. Join transfers between your own accounts on the <a href="/transfers">Transfers</a> page first.</p>
+    </div>
+</section>
+
+<section class="panel" id="payments">
+    {% if rows is none %}
+    <p class="empty">Could not read your payments from Firefly III. Check the connection in Settings, then reload.</p>
+    {% elif rows %}
+    <table class="stack">
+        <thead><tr><th>Payment</th><th class="num">Amount</th><th>Category</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+            {% for row in rows %}
+            {% set suggested = row.suggestion.category if row.suggestion %}
+            <tr data-id="{{ row.id }}">
+                <td data-label="Payment"><div><span class="strong">{{ row.paid.description }}</span><br><small>{{ row.paid.date[:10] }} · {{ row.paid.source_name }}</small></div></td>
+                <td data-label="Amount" class="num">{{ '%.2f'|format(row.paid.amount|float) }} {{ row.paid.currency_code }}</td>
+                <td data-label="Category"><div>
+                    <select aria-label="Category for {{ row.paid.description }}">
+                        <option value="">Choose</option>
+                        {% for name in categories %}<option value="{{ name }}" {% if name == suggested %}selected{% endif %}>{{ name }}</option>{% endfor %}
+                    </select>
+                    <small>{{ 'No suggestion' if not row.suggestion else 'Seen before' if row.suggestion.seen_before else 'Guess' }}</small>
+                </div></td>
+                <td class="row-actions"><button class="btn small" data-save aria-label="Save category for {{ row.paid.description }}">Save</button></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+    <p class="empty" id="allDone" tabindex="-1" {% if rows is none or rows %}hidden{% endif %}>Every payment has a category.</p>
+</section>
+
+<section class="panel setting">
+    <div class="panel-head">
+        <h2>Past spending</h2>
+        <p class="secondary">{% if past_merchants %}Learning from {{ past_merchants }} imported merchants{% else %}Optional: teach suggestions from older spending{% endif %}</p>
+    </div>
+    <form id="pastForm">
+        <label>CSV file
+            <input type="file" name="file" accept=".csv,text/csv" required>
+            <small>The first row must name a description column and a category column.{% if past_merchants %} This replaces the earlier import.{% endif %}</small>
+        </label>
+        <p class="error-text" role="alert" hidden></p>
+        <div class="actions"><button type="submit" class="btn">Import</button></div>
+    </form>
+</section>
+{% endblock %}
+
+{% block scripts %}<script src="/static/categories.js?v={{ asset_version }}"></script>{% endblock %}
