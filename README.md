@@ -5,6 +5,7 @@ A self-hosted web app that copies transactions from your UK banks and cards into
 - Syncs any number of banks and cards on a schedule, and renews their tokens
 - Never sends the same TrueLayer transaction twice
 - Shows what was sent, and warns when an account goes quiet
+- Can send alerts to your phone when a bank stops syncing or an account goes quiet
 - Suggests transfers between your own accounts, and categories for payments your Firefly rules missed
 - Runs in one container with a SQLite database
 
@@ -85,6 +86,20 @@ The TrueLayer, Firefly III, sync interval and time zone values can also be chang
 - **Sent page:** Lists every transaction sent to Firefly III and whether it was added, was already there, or was deleted by a Firefly rule. **Compare** shows what was sent beside what Firefly III holds now. Imports from before this page existed have fewer details.
 - **Quiet accounts:** The dashboard warns when an account has had no transactions for twice its longest usual gap, but never before 7 days and always after 45. Accounts of paused providers are left out.
 
+### Alerts
+
+Alerts use [ntfy](https://ntfy.sh/), a free app for phones and browsers. You can use ntfy.sh or run your own server.
+
+1. In the ntfy app, subscribe to a topic with a long random name. On ntfy.sh, anyone who knows the name can read the topic
+2. In Settings, under **Alerts**, enter its address, such as `https://ntfy.sh/your-long-random-topic`, and choose **Send test alert**
+3. Choose **Save**. An empty address turns alerts off
+
+- After each scheduled sync or **Sync now**, you get one alert when a bank did not fully sync or an account went quiet. The same problem is sent again only if it ends and comes back
+- Alerts contain only the name you gave the bank and the number of quiet accounts
+- If an alert cannot be sent, it is tried again after the next sync
+- For a topic that needs a login, use `https://user:password@your-server/topic`
+- There is no alert if the app itself is not running
+
 ### Transfers Between Your Own Accounts
 
 - The Transfers page suggests a withdrawal and a deposit from the last 90 days when the amount and currency match, the accounts differ and the dates are at most 3 days apart
@@ -117,7 +132,7 @@ The TrueLayer, Firefly III, sync interval and time zone values can also be chang
 
 ## Security
 
-- **Access Tokens:** The bank tokens, TrueLayer secret and Firefly III token are encrypted in the database with `SECRET_KEY`. Transactions and names are not encrypted
+- **Access Tokens:** The bank tokens, TrueLayer secret, Firefly III token and alert address are encrypted in the database with `SECRET_KEY`. Transactions and names are not encrypted
 - **Container:** The app runs as user 568, not root. At startup the container makes that user the owner of `/app/data`
 - **Network:** Keep the app on your own network or a VPN, behind a reverse proxy with HTTPS. Do not forward its port on your router
 - **Other websites:** Changes sent from other websites' pages are blocked

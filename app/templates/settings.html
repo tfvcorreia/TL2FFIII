@@ -71,6 +71,24 @@
 
 <section class="panel setting">
     <div class="panel-head">
+        <h2>Alerts</h2>
+        <p class="secondary">A message to your phone when a bank stops syncing or an account goes quiet, through <a href="https://ntfy.sh/" target="_blank" rel="noopener">ntfy</a></p>
+    </div>
+    <form id="alertsForm">
+        <label>ntfy topic address
+            <input type="url" name="alert_address" pattern="\s*https?://\S+\s*" maxlength="500" autocomplete="off" placeholder="https://ntfy.sh/your-long-random-topic">
+            <small>Leave empty to turn alerts off. On ntfy.sh, anyone who knows the topic can read it, so make it long and random. Alerts name the bank, never transactions or amounts</small>
+        </label>
+        <p class="error-text" role="alert" hidden></p>
+        <div class="actions">
+            <button type="submit" class="btn primary">Save</button>
+            <button type="button" class="btn" id="testAlert">Send test alert</button>
+        </div>
+    </form>
+</section>
+
+<section class="panel setting">
+    <div class="panel-head">
         <h2>Backups</h2>
         <p class="secondary">A daily copy of the database, in the <code>backups</code> folder inside your data folder. The newest {{ backups_kept }} are kept</p>
     </div>

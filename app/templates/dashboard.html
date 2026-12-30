@@ -32,7 +32,7 @@
 <section class="panel" id="secretsProblem">
     {% if secrets_problem == 'unreadable' %}
     <h2><span class="status bad">Saved tokens cannot be read</span></h2>
-    <p class="secondary"><code>SECRET_KEY</code> has changed since they were saved. Put the old one back in your compose file and redeploy. If it is lost, use Renew token for each bank and enter the Firefly III token and TrueLayer secret again in Settings.</p>
+    <p class="secondary"><code>SECRET_KEY</code> has changed since they were saved. Put the old one back in your compose file and redeploy. If it is lost, use Renew token for each bank and enter the Firefly III token, TrueLayer secret and alert address again in Settings.</p>
     {% else %}
     <h2><span class="status warn">Saved tokens are not encrypted</span></h2>
     <p class="secondary">Set <code>SECRET_KEY</code> in your compose file to your own random text of at least 16 characters, then redeploy. Keep a copy: without it, saved tokens cannot be read.</p>
