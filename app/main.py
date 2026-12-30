@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+from collections import Counter
 from functools import lru_cache
 import csv
 import logging
@@ -179,6 +180,51 @@ def sync_and_log(db: Session, provider: Provider) -> Dict:
     return result
 
 
+def send_alert(address: str, message: str) -> Optional[str]:
+    """Send a message to an ntfy topic. Returns what went wrong, or None if it was sent.
+    The address is left out of errors, because anyone who knows it can read the alerts."""
+    try:
+        # Following a redirect would turn this into a GET, which succeeds without sending anything
+        response = requests.post(
+            address, data=message.encode(), headers={"Title": "TL2FFIII"}, timeout=10, allow_redirects=False,
+        )
+    except requests.RequestException as e:
+        return f"Could not reach the alert address ({type(e).__name__})"
+    if response.is_redirect:
+        return "The alert address redirects elsewhere. Check http:// or https://"
+    return None if response.ok else f"The alert address answered HTTP {response.status_code}"
+
+
+def alert_new_problems(db: Session):
+    """Send one alert for each bank that starts failing and each account that goes quiet.
+    A problem is sent again only if it ends and comes back. Alerts must never stop a sync."""
+    try:
+        address = get_setting(db, "alert_address")
+        if not address:
+            return
+        activity = account_activity(db)
+        quiet = {s.account_id: s.provider_name for s in db.query(SyncState) if activity.get(s.account_id, {}).get("quiet")}
+        now = {"failing": failing_providers(db, db.query(Provider).all()), "quiet": sorted(quiet)}
+        sent = get_setting(db, "alerts_sent", {"failing": [], "quiet": []})
+
+        # Only the names given to the banks in this app: no account names, amounts or error details
+        lines = [f"{name} did not fully sync." for name in now["failing"] if name not in sent["failing"]]
+        newly_quiet = Counter(bank for account, bank in quiet.items() if account not in sent["quiet"])
+        lines += [
+            f"{count} account{' has' if count == 1 else 's have'} gone quiet at {bank}."
+            for bank, count in newly_quiet.items()
+        ]
+        if lines:
+            problem = send_alert(address, "\n".join([*lines, "Open the dashboard for details."]))
+            if problem:
+                logger.warning("Alert not sent, trying again after the next sync: %s", problem)
+                return
+        if now != sent:
+            set_setting(db, "alerts_sent", now)
+    except Exception:
+        logger.exception("Could not check for alerts")
+
+
 def scheduled_sync() -> Optional[List[str]]:
     """
     Sync all enabled providers
@@ -199,6 +245,7 @@ def scheduled_sync() -> Optional[List[str]]:
                     sync_and_log(db, provider)
                 except Exception as e:
                     failures.append(f"{provider_name}: {e}")
+            alert_new_problems(db)
         finally:
             db.close()
 
@@ -942,7 +989,8 @@ async def get_settings(db: Session = Depends(get_db)):
         "firefly_token": "configured" if get_setting(db, "firefly_token") else None,
         "truelayer_client_id": get_setting(db, "truelayer_client_id", settings.truelayer_client_id),
         "sync_interval": get_setting(db, "sync_interval", settings.sync_interval_minutes),
-        "timezone": get_setting(db, "timezone", settings.timezone)
+        "timezone": get_setting(db, "timezone", settings.timezone),
+        "alert_address": get_setting(db, "alert_address"),
     }
 
 
@@ -1034,6 +1082,26 @@ async def save_truelayer_settings(request: Request, db: Session = Depends(get_db
     except Exception as e:
         logger.error(f"Failed to save TrueLayer settings: {str(e)}")
         raise HTTPException(500, str(e))
+
+
+class AlertSettings(BaseModel):
+    alert_address: str = Field("", max_length=500, pattern=r"^\s*(https?://\S+)?\s*$")
+
+
+@app.post("/api/settings/alerts")
+def save_alert_settings(data: AlertSettings, db: Session = Depends(get_db)):
+    """Save where alerts go. An empty address turns them off."""
+    set_setting(db, "alert_address", data.alert_address.strip())
+    return {"status": "success"}
+
+
+@app.post("/api/settings/test-alert")
+def test_alert(data: AlertSettings):
+    """Send a test alert to the given address, without saving it"""
+    problem = send_alert(data.alert_address.strip(), "Test alert. Alerts from TL2FFIII will look like this.")
+    if problem:
+        raise HTTPException(502, problem)
+    return {"status": "success"}
 
 
 @app.post("/api/settings/app")

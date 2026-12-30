@@ -13,7 +13,8 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 PREFIX = "encrypted:v1:"
-SECRET_SETTINGS = ("truelayer_client_secret", "firefly_token")
+# Anyone who knows the alert address can read the alerts
+SECRET_SETTINGS = ("truelayer_client_secret", "firefly_token", "alert_address")
 MIN_KEY_LENGTH = 16
 # Values this project's own guides have used, so anyone can know them
 EXAMPLE_KEYS = {
