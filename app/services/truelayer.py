@@ -61,6 +61,12 @@ class TrueLayerService:
         Get a valid access token, refreshing if necessary.
         Skip refresh if token was recently updated (within last 5 minutes).
         """
+        if provider.access_token is None or provider.refresh_token is None:
+            raise Exception(
+                f"The saved tokens for {provider.name} cannot be read because SECRET_KEY has changed. "
+                "Put the old SECRET_KEY back, or use Renew token on the dashboard."
+            )
+
         # Don't refresh if token was recently re-authenticated (within 5 minutes)
         if provider.updated_at:
             time_since_update = datetime.utcnow() - provider.updated_at

@@ -1,6 +1,7 @@
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, JSON, Text, UniqueConstraint
 from datetime import datetime
 from app.database import Base
+from app.secret_store import EncryptedText
 
 
 class Provider(Base):
@@ -10,8 +11,8 @@ class Provider(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, index=True, nullable=False)
     provider_type = Column(String, nullable=False)  # 'accounts' or 'cards'
-    access_token = Column(Text, nullable=False)
-    refresh_token = Column(Text, nullable=False)
+    access_token = Column(EncryptedText, nullable=False)
+    refresh_token = Column(EncryptedText, nullable=False)
     token_expires_at = Column(DateTime, nullable=True)
     enabled = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)

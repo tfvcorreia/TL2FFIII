@@ -71,6 +71,18 @@
 
 <section class="panel setting">
     <div class="panel-head">
+        <h2>Backups</h2>
+        <p class="secondary">A daily copy of the database, in the <code>backups</code> folder inside your data folder. The newest {{ backups_kept }} are kept</p>
+    </div>
+    <div>
+        {% if latest_backup %}<p>Latest: {{ latest_backup }}</p>
+        {% else %}<p><span class="status warn">No backup yet</span></p>{% endif %}
+        <p class="secondary">They are on the same disk, so copy that folder somewhere else too.</p>
+    </div>
+</section>
+
+<section class="panel setting">
+    <div class="panel-head">
         <h2>Login</h2>
         <p class="secondary">To change the password, change <code>APP_PASSWORD</code> in your compose file and redeploy. That logs out every browser</p>
     </div>

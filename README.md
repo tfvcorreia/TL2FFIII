@@ -58,6 +58,7 @@ SYNC_INTERVAL_MINUTES=60
 
 # Security: the password you log in with, at least 12 characters and without $
 APP_PASSWORD=choose-a-long-password
+# Encrypts the saved tokens. Make one with: openssl rand -hex 32
 SECRET_KEY=generate-a-random-secret-key-here
 
 # Timezone
@@ -136,10 +137,10 @@ Simply authorize their bank accounts through TrueLayer (with their permission) a
 | `TRUELAYER_CLIENT_SECRET` | *required* | Your TrueLayer Client Secret |
 | `FIREFLY_URL` | *required* | URL to your Firefly III instance |
 | `FIREFLY_TOKEN` | *required* | Firefly III Personal Access Token |
-| `DATABASE_URL` | `sqlite:///./truelayer_firefly.db` | Database connection string |
+| `DATABASE_URL` | `sqlite:////app/data/truelayer_firefly.db` | Database connection string |
 | `SYNC_INTERVAL_MINUTES` | `60` | How often to sync (in minutes) |
 | `APP_PASSWORD` | *required* | Password for the login page, at least 12 characters. Until it is set, only the login page opens |
-| `SECRET_KEY` | *required* | Secret key for session security. Changing it logs out every browser |
+| `SECRET_KEY` | *required* | Your own random text, at least 16 characters. Encrypts the saved tokens, so keep a copy: if it changes, they cannot be read. Changing it also logs out every browser |
 | `DEBUG` | `false` | Enable debug mode |
 | `TIMEZONE` | `Europe/London` | Timezone for timestamps |
 
@@ -291,12 +292,22 @@ The app provides a REST API. Everything except `/health` needs a login:
 
 ## Security Considerations
 
-- **Access Tokens:** Stored in database, encrypted at rest if using encrypted volumes
+- **Access Tokens:** The bank tokens, TrueLayer secret and Firefly III token are encrypted in the database with `SECRET_KEY`. Transactions and names are not encrypted
+- **Container:** The app runs as user 568, not root. At startup the container makes that user the owner of `/app/data`
 - **Network:** Run on internal network, use reverse proxy (Nginx/Traefik) for HTTPS
 - **Firewall:** Only expose port 8000 if needed externally
 - **Other websites:** Changes sent from other websites' pages are blocked
 - **Login:** One password, `APP_PASSWORD`, protects every page. A login lasts 30 days. Use HTTPS, because over plain HTTP the password can be read on the network
-- **Backups:** Backup `/app/data` volume regularly (contains database and tokens)
+- **Backups:** The SQLite database is copied to `/app/data/backups` once a day, and the newest 7 copies are kept. They are on the same disk, so copy that folder somewhere else too, and keep `SECRET_KEY` in another place. PostgreSQL is not backed up; use `pg_dump`
+
+### Restoring a Backup
+
+1. Stop the container
+2. In your data folder, rename `truelayer_firefly.db` to keep it
+3. Copy the file you want from `backups/` into the data folder, and name it `truelayer_firefly.db`
+4. Start the container with the same `SECRET_KEY` that the backup was made with
+
+Transactions imported after the backup are not in it. The next sync looks for them in Firefly III, but check for repeats afterwards.
 
 ## Comparison to truelayer2firefly
 
