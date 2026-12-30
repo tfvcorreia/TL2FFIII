@@ -2,7 +2,7 @@ import json
 import logging
 import requests
 from typing import Dict, List, Optional
-from datetime import datetime
+from datetime import date, datetime
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.models import ImportedTransaction
@@ -160,6 +160,61 @@ class FireflyService:
             return None
         response.raise_for_status()
         return response.json()["data"]
+
+    def list_transactions(self, kind: str, start: date, end: date) -> List[Dict]:
+        """
+        Get every stored transaction group of one type between two dates
+        """
+        groups, page, pages = [], 1, 1
+        while page <= pages:
+            response = requests.get(
+                f"{self.base_url}/api/v1/transactions",
+                headers=self.headers,
+                params={"type": kind, "start": str(start), "end": str(end), "limit": 200, "page": page},
+                timeout=30,
+            )
+            response.raise_for_status()
+            result = response.json()
+            groups += result["data"]
+            pages = result["meta"]["pagination"]["total_pages"]
+            page += 1
+        return groups
+
+    def make_transfer(self, withdrawal: Dict, destination_id: str) -> bool:
+        """
+        Turn a stored withdrawal into a transfer to another own account
+        Returns whether Firefly III made the change, which it can skip without an error
+        """
+        split = withdrawal["attributes"]["transactions"][0]
+        response = requests.put(
+            f"{self.base_url}/api/v1/transactions/{withdrawal['id']}",
+            headers=self.headers,
+            json={
+                "apply_rules": False,
+                "fire_webhooks": False,
+                "transactions": [{
+                    "transaction_journal_id": split["transaction_journal_id"],
+                    "type": "transfer",
+                    "source_id": split["source_id"],
+                    "destination_id": destination_id,
+                }],
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        stored = self.get_transaction(withdrawal["id"])["attributes"]["transactions"][0]
+        return (stored["type"], stored["source_id"], stored["destination_id"]) == (
+            "transfer", split["source_id"], destination_id
+        )
+
+    def delete_transaction(self, transaction_id: str) -> None:
+        response = requests.delete(
+            f"{self.base_url}/api/v1/transactions/{transaction_id}",
+            headers=self.headers,
+            timeout=30,
+        )
+        if response.status_code != 404:
+            response.raise_for_status()
 
     def find_transaction(self, external_id: str, account_id: Optional[str] = None) -> Optional[Dict]:
         """

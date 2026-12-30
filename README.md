@@ -240,6 +240,13 @@ volumes:
 - Firefly saves amounts in the account's own currency and does not convert them. If a bank account shares its name with a Firefly account in a different currency, its transactions go to a separate account, such as `Joint (EUR)`, which is created when first needed
 - Transactions saved in the wrong currency by earlier versions are not moved automatically
 
+**Transfers between your own accounts:**
+- The Transfers page suggests a withdrawal and a deposit from the last 90 days when the amount and currency match, the accounts differ and the dates are at most 3 days apart
+- Nothing changes until you choose Join. That turns the withdrawal into a transfer and deletes the deposit, which Firefly cannot undo
+- Descriptions that name the other account are paired first, so money passing through a middle account keeps every step
+- Purchases, interest, fees and cash are never suggested, so a top-up paid by card is not found
+- Not a transfer hides a suggestion. Hidden suggestions can be brought back from the same page
+
 ### Performance
 
 **Slow syncs:**
