@@ -221,6 +221,10 @@ volumes:
 - Verify refresh tokens are still valid (they can expire after 90 days of inactivity)
 - Re-authorize the provider through TrueLayer Console
 
+**"This request came from another website, so it was blocked":**
+- The app only accepts changes made from its own pages. If you see this there, a reverse proxy is probably changing the address the app receives
+- Use HTTPS, or have the proxy pass on the original `Host` header, including the port
+
 ### Sync Issues
 
 **No transactions syncing:**
@@ -284,6 +288,7 @@ The app provides a REST API:
 - **Access Tokens:** Stored in database, encrypted at rest if using encrypted volumes
 - **Network:** Run on internal network, use reverse proxy (Nginx/Traefik) for HTTPS
 - **Firewall:** Only expose port 8000 if needed externally
+- **Other websites:** Changes sent from other websites' pages are blocked. There is no login yet, so anyone who can reach the app can use it
 - **Backups:** Backup `/app/data` volume regularly (contains database and tokens)
 
 ## Comparison to truelayer2firefly
