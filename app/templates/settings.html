@@ -68,6 +68,16 @@
         <div class="actions"><button type="submit" class="btn primary">Save</button></div>
     </form>
 </section>
+
+<section class="panel setting">
+    <div class="panel-head">
+        <h2>Login</h2>
+        <p class="secondary">To change the password, change <code>APP_PASSWORD</code> in your compose file and redeploy. That logs out every browser</p>
+    </div>
+    <form method="post" action="/logout">
+        <div class="actions"><button type="submit" class="btn">Log out</button></div>
+    </form>
+</section>
 {% endblock %}
 
 {% block scripts %}<script src="/static/settings.js?v={{ asset_version }}"></script>{% endblock %}

@@ -4,7 +4,6 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -15,6 +14,7 @@ from app.models import ImportedTransaction
 from app.services import firefly as firefly_module
 from app.services.firefly import FireflyService
 from app.services.transfers import suggest_transfers
+from web_client import logged_in_client
 
 
 def group(kind, group_id, day, amount="25.00", account=None, **fields):
@@ -123,7 +123,7 @@ class TransferPageTests(unittest.TestCase):
         self.firefly.get_transaction.side_effect = self.stored.get
         self.firefly.list_transactions.side_effect = lambda kind, *_: [self.stored["w" if kind == "withdrawal" else "d"]]
         self.firefly.make_transfer.return_value = True
-        self.client = TestClient(main.app)
+        self.client = logged_in_client(self)
 
     def join(self):
         return self.client.post("/api/transfers", json=self.pair)

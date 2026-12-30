@@ -4,14 +4,14 @@ from unittest.mock import patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from fastapi.testclient import TestClient
 
 from app import main
+from web_client import logged_in_client
 
 
 class OtherSiteTests(unittest.TestCase):
     def setUp(self):
-        self.client = TestClient(main.app, base_url="http://192.168.1.10:3000")
+        self.client = logged_in_client(self, base_url="http://192.168.1.10:3000")
         sync = patch.object(main, "scheduled_sync", return_value=[])
         self.sync = sync.start()
         self.addCleanup(sync.stop)

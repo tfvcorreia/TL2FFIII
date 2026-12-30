@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -13,6 +12,7 @@ from sqlalchemy.pool import StaticPool
 from app import main
 from app.database import Base, get_db
 from app.models import ImportedTransaction, Provider, SyncLog, SyncState
+from web_client import logged_in_client
 
 
 class WebUiTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class WebUiTests(unittest.TestCase):
         self.firefly = firefly.start()
         self.firefly.test_connection.return_value = True
         self.addCleanup(firefly.stop)
-        self.client = TestClient(main.app)
+        self.client = logged_in_client(self)
 
     def add_provider(self, name, **fields):
         self.db.add(Provider(name=name, provider_type="accounts", access_token="a", refresh_token="r", **fields))

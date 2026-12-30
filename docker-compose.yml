@@ -20,6 +20,7 @@ services:
       - DATABASE_URL=sqlite:////app/data/truelayer_firefly.db
       
       # Application Settings
+      - APP_PASSWORD=${APP_PASSWORD}
       - SYNC_INTERVAL_MINUTES=${SYNC_INTERVAL_MINUTES:-60}
       - SECRET_KEY=${SECRET_KEY:-change-this-in-production}
       - DEBUG=${DEBUG:-false}
