@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Log in · TrueLayer to Firefly III</title>
+    <link rel="stylesheet" href="/static/app.css?v={{ asset_version }}">
+</head>
+<body>
+    <main class="shell login">
+        <h1>Log in</h1>
+        {% if password_is_set %}
+        <form method="post" action="/login" class="panel">
+            <input type="text" name="username" value="TrueLayer to Firefly III" autocomplete="username" hidden>
+            <label>Password
+                <input type="password" name="password" required autofocus autocomplete="current-password"{% if wrong %} aria-invalid="true" aria-describedby="loginError"{% endif %}>
+            </label>
+            {% if wrong %}<p class="error-text" role="alert" id="loginError">Wrong password. Try again.</p>{% endif %}
+            <button type="submit" class="btn primary">Log in</button>
+        </form>
+        {% else %}
+        <div class="panel">
+            <p>Set a password before using the app. Add <code>APP_PASSWORD</code>, with at least {{ min_length }} characters, to the environment in your compose file, then redeploy.</p>
+            <p class="secondary">Automatic syncs keep running in the meantime.</p>
+        </div>
+        {% endif %}
+    </main>
+</body>
+</html>

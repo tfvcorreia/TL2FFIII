@@ -56,7 +56,8 @@ FIREFLY_TOKEN=your-firefly-personal-access-token
 # Sync interval (in minutes)
 SYNC_INTERVAL_MINUTES=60
 
-# Security
+# Security: the password you log in with, at least 12 characters and without $
+APP_PASSWORD=choose-a-long-password
 SECRET_KEY=generate-a-random-secret-key-here
 
 # Timezone
@@ -137,7 +138,8 @@ Simply authorize their bank accounts through TrueLayer (with their permission) a
 | `FIREFLY_TOKEN` | *required* | Firefly III Personal Access Token |
 | `DATABASE_URL` | `sqlite:///./truelayer_firefly.db` | Database connection string |
 | `SYNC_INTERVAL_MINUTES` | `60` | How often to sync (in minutes) |
-| `SECRET_KEY` | *required* | Secret key for session security |
+| `APP_PASSWORD` | *required* | Password for the login page, at least 12 characters. Until it is set, only the login page opens |
+| `SECRET_KEY` | *required* | Secret key for session security. Changing it logs out every browser |
 | `DEBUG` | `false` | Enable debug mode |
 | `TIMEZONE` | `Europe/London` | Timezone for timestamps |
 
@@ -225,6 +227,10 @@ volumes:
 - The app only accepts changes made from its own pages. If you see this there, a reverse proxy is probably changing the address the app receives
 - Use HTTPS, or have the proxy pass on the original `Host` header, including the port
 
+**The login page asks you to set a password:**
+- Add `APP_PASSWORD` with at least 12 characters to the environment, then redeploy
+- Avoid `$` in it, because Docker Compose treats `$` as the start of a variable
+
 ### Sync Issues
 
 **No transactions syncing:**
@@ -267,7 +273,7 @@ volumes:
 
 ## API Endpoints
 
-The app provides a REST API:
+The app provides a REST API. Everything except `/health` needs a login:
 
 - `GET /` - Web UI dashboard
 - `GET /sent` - Transactions sent to Firefly III
@@ -288,7 +294,8 @@ The app provides a REST API:
 - **Access Tokens:** Stored in database, encrypted at rest if using encrypted volumes
 - **Network:** Run on internal network, use reverse proxy (Nginx/Traefik) for HTTPS
 - **Firewall:** Only expose port 8000 if needed externally
-- **Other websites:** Changes sent from other websites' pages are blocked. There is no login yet, so anyone who can reach the app can use it
+- **Other websites:** Changes sent from other websites' pages are blocked
+- **Login:** One password, `APP_PASSWORD`, protects every page. A login lasts 30 days. Use HTTPS, because over plain HTTP the password can be read on the network
 - **Backups:** Backup `/app/data` volume regularly (contains database and tokens)
 
 ## Comparison to truelayer2firefly

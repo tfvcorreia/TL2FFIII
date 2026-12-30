@@ -38,6 +38,7 @@ if (savedToast) {
 
 async function request(url, options) {
     const response = await fetch(url, options);
+    if (response.status === 401) location.assign('/login');
     const result = await response.json().catch(() => ({}));
     if (!response.ok) {
         const detail = typeof result.detail === 'string' ? result.detail : `Request failed (HTTP ${response.status})`;

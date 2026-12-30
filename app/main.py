@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException, Query, Request, Form
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func
@@ -19,6 +19,7 @@ import json
 import threading
 import requests
 
+from app import login
 from app.database import get_db, init_db, SessionLocal
 from app.models import ImportedTransaction, Provider, SyncState, SyncLog, Settings
 from app.services.truelayer import TrueLayerService
@@ -48,6 +49,24 @@ def from_another_site(request: Request) -> bool:
     return origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
 
 
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    """Open only the login page, its styles and the health check to browsers that have not logged in"""
+    path = request.scope["path"]
+    if path in ("/login", "/health") or path.startswith("/static/"):
+        return await call_next(request)
+    if login.session_is_valid(request.cookies.get(login.COOKIE, "")):
+        response = await call_next(request)
+    elif path.startswith("/api/"):
+        response = JSONResponse({"detail": "Log in first."}, 401)
+    else:
+        response = RedirectResponse("/login", 303)
+    # Stops the Back button from showing pages after logging out
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# Added after require_login, so it runs first
 @app.middleware("http")
 async def block_other_sites(request: Request, call_next):
     """Refuse changes sent by other websites, and keep them from showing this app inside their pages"""
@@ -314,6 +333,39 @@ def account_activity(db: Session, today: Optional[date] = None) -> Dict[str, Dic
             "quiet": state.provider_name in active and silent > limit,
         }
     return activity
+
+
+def login_page(request: Request, wrong: bool = False):
+    return templates.TemplateResponse(request, "login.html", {
+        "password_is_set": login.password_is_set(),
+        "min_length": login.MIN_PASSWORD_LENGTH,
+        "wrong": wrong,
+    }, status_code=401 if wrong else 200)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def show_login(request: Request):
+    return login_page(request)
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def log_in(request: Request, password: str = Form("")):
+    if not await login.password_matches(password):
+        return login_page(request, wrong=True)
+    response = RedirectResponse("/", 303)
+    response.set_cookie(
+        login.COOKIE, login.new_session(), max_age=login.SESSION_SECONDS, httponly=True, samesite="lax",
+        # Behind an HTTPS proxy the app itself sees plain HTTP, so go by the address the browser reports
+        secure=request.headers.get("origin", "").startswith("https://"),
+    )
+    return response
+
+
+@app.post("/logout")
+def log_out():
+    response = RedirectResponse("/login", 303)
+    response.delete_cookie(login.COOKIE)
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)

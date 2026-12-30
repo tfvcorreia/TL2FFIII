@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     
     # App Settings
     sync_interval_minutes: int = 60
+    app_password: str = ""  # Without one, only the login page opens
     secret_key: str = "change-this-secret-key"
     debug: bool = False
     timezone: str = "Europe/London"

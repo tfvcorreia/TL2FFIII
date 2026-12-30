@@ -4,7 +4,6 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 
-from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -14,6 +13,7 @@ from app.database import Base, get_db
 from app.services import firefly as firefly_module
 from app.services.categories import category_suggester, read_past_spending
 from app.services.firefly import FireflyService
+from web_client import logged_in_client
 
 CATEGORIES = ["GROCERIES", "RESTAURANTS", "TRAVEL"]
 
@@ -102,7 +102,7 @@ class CategoryPageTests(unittest.TestCase):
         self.names = {"categories": [*CATEGORIES, "PURCHASE"], "budgets": ["Groceries", "Bills"]}
         self.firefly.list_names.side_effect = self.names.get
         self.firefly.set_category.return_value = True
-        self.client = TestClient(main.app)
+        self.client = logged_in_client(self)
 
     def save(self, group, category="GROCERIES"):
         self.firefly.get_transaction.return_value = group
