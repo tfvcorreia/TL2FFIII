@@ -165,20 +165,50 @@ class FireflyService:
         """
         Get every stored transaction group of one type between two dates
         """
-        groups, page, pages = [], 1, 1
+        return self.get_every_page("transactions", type=kind, start=str(start), end=str(end))
+
+    def list_names(self, kind: str) -> List[str]:
+        """
+        Get the name of every category or budget; kind is 'categories' or 'budgets'
+        """
+        return [item["attributes"]["name"] for item in self.get_every_page(kind)]
+
+    def get_every_page(self, path: str, **params) -> List[Dict]:
+        items, page, pages = [], 1, 1
         while page <= pages:
             response = requests.get(
-                f"{self.base_url}/api/v1/transactions",
+                f"{self.base_url}/api/v1/{path}",
                 headers=self.headers,
-                params={"type": kind, "start": str(start), "end": str(end), "limit": 200, "page": page},
+                params={**params, "limit": 200, "page": page},
                 timeout=30,
             )
             response.raise_for_status()
             result = response.json()
-            groups += result["data"]
+            items += result["data"]
             pages = result["meta"]["pagination"]["total_pages"]
             page += 1
-        return groups
+        return items
+
+    def set_category(self, group: Dict, category: str, budget: Optional[str] = None) -> bool:
+        """
+        Set the category of a stored single transaction, and its budget if given
+        Returns whether Firefly III made the change
+        """
+        split = group["attributes"]["transactions"][0]
+        wanted = {"category_name": category, **({"budget_name": budget} if budget else {})}
+        response = requests.put(
+            f"{self.base_url}/api/v1/transactions/{group['id']}",
+            headers=self.headers,
+            json={
+                "apply_rules": False,
+                "fire_webhooks": False,
+                "transactions": [{"transaction_journal_id": split["transaction_journal_id"], **wanted}],
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        stored = self.get_transaction(group["id"])["attributes"]["transactions"][0]
+        return all(stored[field] == value for field, value in wanted.items())
 
     def make_transfer(self, withdrawal: Dict, destination_id: str) -> bool:
         """

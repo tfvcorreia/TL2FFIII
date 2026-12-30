@@ -247,6 +247,14 @@ volumes:
 - Purchases, interest, fees and cash are never suggested, so a top-up paid by card is not found
 - Not a transfer hides a suggestion. Hidden suggestions can be brought back from the same page
 
+**Categories for payments your rules missed:**
+- The Categories page lists withdrawals from the last 90 days that have no category, with a suggestion for each. A payment type such as `PURCHASE`, which earlier versions saved as the category, counts as none
+- Nothing changes until you choose Save. That sets the category in Firefly, and the budget too if one has the same name and the payment has none
+- "Seen before" is the category you last used for that merchant. "Guess" compares the words in the name with your other payments and is often wrong, so check it
+- Suggestions learn from two years of categories in Firefly. Categories older than 90 days are read once a day, so the first visit is slower
+- To learn from older spending too, import a CSV file with `description` and `category` columns. Only names that match a Firefly category are used. Importing again replaces the earlier file
+- Everything runs inside this app; no payment details go to an outside service
+
 ### Performance
 
 **Slow syncs:**

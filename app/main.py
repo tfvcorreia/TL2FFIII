@@ -4,13 +4,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Dict, List, Optional
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
+from functools import lru_cache
+import csv
 import logging
 import json
 import threading
@@ -19,6 +21,9 @@ import requests
 from app.database import get_db, init_db, SessionLocal
 from app.models import ImportedTransaction, Provider, SyncState, SyncLog, Settings
 from app.services.truelayer import TrueLayerService
+from app.services.categories import (
+    PAYMENT_TYPES, category_suggester, own_category, read_past_spending, single_withdrawal,
+)
 from app.services.firefly import FireflyService
 from app.services.transfers import days_apart, pair_key, suggest_transfers
 from app.config import settings
@@ -356,6 +361,9 @@ def sent_page(
 # shortcut: only recent transactions are compared, until someone needs to look further back
 TRANSFER_DAYS = 90
 
+# How far back to look for payments without a category
+CATEGORY_DAYS = 90
+
 
 @app.get("/transfers", response_class=HTMLResponse)
 def transfers_page(request: Request, db: Session = Depends(get_db)):
@@ -378,6 +386,48 @@ def transfers_page(request: Request, db: Session = Depends(get_db)):
         "pairs": pairs,
         "days": TRANSFER_DAYS,
         "dismissed_count": len(dismissed),
+    })
+
+
+def chosen_categories(groups: List[Dict]) -> List[tuple]:
+    """(description, category) of each withdrawal with a category, oldest first"""
+    splits = [split for split in map(single_withdrawal, groups) if split and own_category(split)]
+    return [(s["description"], own_category(s)) for s in sorted(splits, key=lambda s: s["date"])]
+
+
+@lru_cache(maxsize=1)
+def earlier_categories(firefly_url: str, until: date) -> List[tuple]:
+    """Two years of chosen categories before a date. Kept for the day, because reading them is slow."""
+    return chosen_categories(firefly_service.list_transactions("withdrawal", until - timedelta(days=730), until))
+
+
+@app.get("/categories", response_class=HTMLResponse)
+def categories_page(request: Request, db: Session = Depends(get_db)):
+    """Withdrawals without a category, with a suggestion for each"""
+    today = datetime.utcnow().date()
+    start = today - timedelta(days=CATEGORY_DAYS)
+    past = get_setting(db, "past_spending", [])
+    rows, categories = None, []
+    try:
+        categories = sorted(set(firefly_service.list_names("categories")) - PAYMENT_TYPES, key=str.lower)
+        groups = firefly_service.list_transactions("withdrawal", start, today + timedelta(days=1))
+        history = earlier_categories(firefly_service.base_url, start - timedelta(days=1)) + chosen_categories(groups)
+        suggest = category_suggester(history, past, categories)
+        rows = [
+            {"id": group["id"], "paid": split, "suggestion": suggest(split["description"])}
+            for group in groups
+            if (split := single_withdrawal(group)) and not own_category(split)
+        ]
+        rows.sort(key=lambda row: row["paid"]["date"], reverse=True)
+    except (requests.RequestException, KeyError, ValueError) as e:
+        logger.warning("Could not read categories from Firefly III: %s", e)
+    return templates.TemplateResponse(request, "categories.html", {
+        "page": "categories",
+        "timezone": get_setting(db, "timezone", settings.timezone),
+        "rows": rows,
+        "categories": categories,
+        "days": CATEGORY_DAYS,
+        "past_merchants": len(past),
     })
 
 
@@ -628,6 +678,52 @@ def restore_dismissed_transfers(db: Session = Depends(get_db)):
     """Suggest every dismissed pair again"""
     set_setting(db, "dismissed_transfers", [])
     return {"status": "success"}
+
+
+class CategoryChoice(BaseModel):
+    transaction_id: int
+    category: str
+
+
+@app.post("/api/categories")
+def save_category(choice: CategoryChoice):
+    """Set the category of a withdrawal that has none, and the budget with the same name if there is one"""
+    try:
+        group = firefly_service.get_transaction(str(choice.transaction_id))
+        split = group and single_withdrawal(group)
+        if not split or own_category(split):
+            raise HTTPException(409, "This payment has changed in Firefly III. Reload the page.")
+        if choice.category in PAYMENT_TYPES or choice.category not in firefly_service.list_names("categories"):
+            raise HTTPException(422, "Choose a category that exists in Firefly III.")
+        budget = None
+        if not split.get("budget_name"):
+            budget = next((
+                name for name in firefly_service.list_names("budgets") if name.lower() == choice.category.lower()
+            ), None)
+        saved = firefly_service.set_category(group, choice.category, budget)
+    except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+        logger.warning("Could not set the category of transaction %s: %s", choice.transaction_id, e)
+        saved = False
+    if not saved:
+        raise HTTPException(
+            502, f"Firefly III did not confirm the change. Check transaction {choice.transaction_id} there."
+        )
+    return {"status": "success", "budget": budget}
+
+
+class PastSpending(BaseModel):
+    csv: str = Field(max_length=5_000_000)
+
+
+@app.post("/api/categories/past")
+def import_past_spending(past: PastSpending, db: Session = Depends(get_db)):
+    """Replace the past spending that suggestions learn from"""
+    try:
+        merchants = read_past_spending(past.csv)
+    except (ValueError, csv.Error) as e:
+        raise HTTPException(422, f"Could not read the file. {e}")
+    set_setting(db, "past_spending", merchants)
+    return {"status": "success", "merchants": len(merchants)}
 
 
 @app.put("/api/providers/{provider_id}/reauth")
