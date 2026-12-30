@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Transfers{% endblock %}
+
+{% block content %}
+<section class="headline">
+    <div>
+        <h1>Possible transfers</h1>
+        <p class="secondary">Money out of one account and into another within 3 days, from the last {{ days }} days. Nothing changes until you join a pair.</p>
+    </div>
+</section>
+
+<section class="panel">
+    {% if pairs is none %}
+    <p class="empty">Could not read your transactions from Firefly III. Check the connection in Settings, then reload.</p>
+    {% elif pairs %}
+    <table class="stack">
+        <thead><tr><th>Out</th><th>In</th><th class="num">Amount</th><th>Apart</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>
+            {% for pair in pairs %}
+            {% set amount = '%.2f'|format(pair.paid.amount|float) ~ ' ' ~ pair.paid.currency_code %}
+            <tr data-withdrawal="{{ pair.withdrawal_id }}" data-deposit="{{ pair.deposit_id }}"
+                data-from="{{ pair.paid.source_name }}" data-to="{{ pair.received.destination_name }}" data-amount="{{ amount }}">
+                <td data-label="Out"><div><span class="strong">{{ pair.paid.source_name }}</span><br><small>{{ pair.paid.date[:10] }} · {{ pair.paid.description }}</small></div></td>
+                <td data-label="In"><div><span class="strong">{{ pair.received.destination_name }}</span><br><small>{{ pair.received.date[:10] }} · {{ pair.received.description }}</small></div></td>
+                <td data-label="Amount" class="num">{{ amount }}</td>
+                <td data-label="Apart">{{ 'Same day' if pair.days == 0 else '1 day' if pair.days == 1 else pair.days ~ ' days' }}</td>
+                <td class="row-actions">
+                    <button class="btn small" data-join aria-label="Join {{ amount }} from {{ pair.paid.source_name }} to {{ pair.received.destination_name }}">Join</button>
+                    <button class="btn small" data-dismiss aria-label="Not a transfer: {{ amount }} from {{ pair.paid.source_name }} to {{ pair.received.destination_name }}">Not a transfer</button>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="empty">No possible transfers to review.</p>
+    {% endif %}
+    {% if dismissed_count %}
+    <div class="pages">
+        <span class="secondary">{{ dismissed_count }} hidden as not a transfer</span>
+        <button class="btn small" data-restore>Suggest again</button>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}<script src="/static/transfers.js?v={{ asset_version }}"></script>{% endblock %}

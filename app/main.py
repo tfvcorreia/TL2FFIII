@@ -4,6 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, func
 from sqlalchemy.orm import Session
+from pydantic import BaseModel
 from typing import Dict, List, Optional
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,6 +20,7 @@ from app.database import get_db, init_db, SessionLocal
 from app.models import ImportedTransaction, Provider, SyncState, SyncLog, Settings
 from app.services.truelayer import TrueLayerService
 from app.services.firefly import FireflyService
+from app.services.transfers import days_apart, pair_key, suggest_transfers
 from app.config import settings
 
 # Setup logging
@@ -351,6 +353,34 @@ def sent_page(
     })
 
 
+# shortcut: only recent transactions are compared, until someone needs to look further back
+TRANSFER_DAYS = 90
+
+
+@app.get("/transfers", response_class=HTMLResponse)
+def transfers_page(request: Request, db: Session = Depends(get_db)):
+    """Withdrawals and deposits that look like two sides of one transfer"""
+    dismissed = get_setting(db, "dismissed_transfers", [])
+    today = datetime.utcnow().date()
+    period = (today - timedelta(days=TRANSFER_DAYS), today + timedelta(days=1))
+    try:
+        pairs = suggest_transfers(
+            firefly_service.list_transactions("withdrawal", *period),
+            firefly_service.list_transactions("deposit", *period),
+            dismissed,
+        )
+    except (requests.RequestException, KeyError, ValueError) as e:
+        logger.warning("Could not read transactions from Firefly III: %s", e)
+        pairs = None
+    return templates.TemplateResponse(request, "transfers.html", {
+        "page": "transfers",
+        "timezone": get_setting(db, "timezone", settings.timezone),
+        "pairs": pairs,
+        "days": TRANSFER_DAYS,
+        "dismissed_count": len(dismissed),
+    })
+
+
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, db: Session = Depends(get_db)):
     """Settings page"""
@@ -534,6 +564,70 @@ def release_unresolved_transaction(import_id: int, db: Session = Depends(get_db)
     db.delete(record)
     db.commit()
     return {"status": "retry_allowed", "id": import_id}
+
+
+class TransferPair(BaseModel):
+    withdrawal_id: str
+    deposit_id: str
+
+
+@app.post("/api/transfers")
+def join_transfer(pair: TransferPair, db: Session = Depends(get_db)):
+    """Turn the withdrawal into a transfer, then delete the deposit that repeats it"""
+    if not sync_lock.acquire(blocking=False):
+        raise HTTPException(409, "A sync or another change is running. Try again in a moment.")
+    try:
+        try:
+            withdrawal = firefly_service.get_transaction(pair.withdrawal_id)
+            deposit = firefly_service.get_transaction(pair.deposit_id)
+            if not withdrawal or not deposit or days_apart(withdrawal, deposit) is None:
+                raise HTTPException(409, "One side has changed in Firefly III. Reload the page.")
+            received = deposit["attributes"]["transactions"][0]
+            changed = firefly_service.make_transfer(withdrawal, received["destination_id"])
+        except (requests.RequestException, KeyError, TypeError, ValueError) as e:
+            logger.warning("Could not make transfer %s: %s", pair.withdrawal_id, e)
+            raise HTTPException(
+                502, f"Firefly III did not confirm the change. Check transaction {pair.withdrawal_id} there. "
+                "Nothing was deleted."
+            )
+        if not changed:
+            raise HTTPException(502, "Firefly III did not make the transfer. Nothing was deleted.")
+
+        try:
+            firefly_service.delete_transaction(pair.deposit_id)
+        except requests.RequestException as e:
+            logger.warning("Could not delete transaction %s: %s", pair.deposit_id, e)
+            raise HTTPException(
+                502, f"The transfer was made, but transaction {pair.deposit_id} may still be there, "
+                "which counts the money twice. Delete it in Firefly III."
+            )
+
+        # Keeps the deposit's own record, so a later sync does not send it again
+        if received.get("external_id"):
+            db.query(ImportedTransaction).filter_by(external_id=received["external_id"]).update({
+                "status": "imported", "outcome": "joined", "firefly_transaction_id": pair.withdrawal_id,
+            })
+            db.commit()
+        return {"status": "success"}
+    finally:
+        sync_lock.release()
+
+
+@app.post("/api/transfers/dismiss")
+def dismiss_transfer(pair: TransferPair, db: Session = Depends(get_db)):
+    """Stop suggesting this pair"""
+    dismissed = get_setting(db, "dismissed_transfers", [])
+    key = pair_key(pair.withdrawal_id, pair.deposit_id)
+    if key not in dismissed:
+        set_setting(db, "dismissed_transfers", [*dismissed, key])
+    return {"status": "success"}
+
+
+@app.delete("/api/transfers/dismissed")
+def restore_dismissed_transfers(db: Session = Depends(get_db)):
+    """Suggest every dismissed pair again"""
+    set_setting(db, "dismissed_transfers", [])
+    return {"status": "success"}
 
 
 @app.put("/api/providers/{provider_id}/reauth")
