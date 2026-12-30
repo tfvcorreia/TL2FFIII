@@ -20,7 +20,7 @@ import threading
 import requests
 
 from app import login
-from app.database import get_db, init_db, SessionLocal
+from app.database import BACKUPS_KEPT, SessionLocal, back_up_daily, daily_backups, get_db, init_db
 from app.models import ImportedTransaction, Provider, SyncState, SyncLog, Settings
 from app.services.truelayer import TrueLayerService
 from app.services.categories import (
@@ -29,6 +29,7 @@ from app.services.categories import (
 from app.services.firefly import FireflyService
 from app.services.transfers import days_apart, pair_key, suggest_transfers
 from app.config import settings
+from app.secret_store import SECRET_SETTINGS, decrypt, encrypt, secrets_problem
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -104,10 +105,11 @@ def get_setting(db: Session, key: str, default=None):
     """Get a setting from database"""
     setting = db.query(Settings).filter(Settings.key == key).first()
     if setting:
+        value = decrypt(setting.value) if key in SECRET_SETTINGS else setting.value
         try:
-            return json.loads(setting.value) if setting.value else default
+            return json.loads(value) if value else default
         except:
-            return setting.value
+            return value
     return default
 
 def set_setting(db: Session, key: str, value):
@@ -120,7 +122,7 @@ def set_setting(db: Session, key: str, value):
     if not isinstance(value, str):
         value = json.dumps(value)
     
-    setting.value = value
+    setting.value = encrypt(value) if key in SECRET_SETTINGS else value
     setting.updated_at = datetime.utcnow()
     db.commit()
 
@@ -215,6 +217,7 @@ def startup_event():
     """Initialize database and start scheduler"""
     logger.info("Initializing database...")
     init_db()
+    back_up_daily()
     
     # Load persisted settings from the database into the live service objects.
     # Without this, truelayer_service/firefly_service silently reset to blank
@@ -249,6 +252,8 @@ def startup_event():
     
     # Start background scheduler
     if not scheduler.running:
+        # Twice a day, so a restart or a missed run never skips a day's backup
+        scheduler.add_job(back_up_daily, trigger=IntervalTrigger(hours=12), id="backup_job", replace_existing=True)
         scheduler.add_job(
             scheduled_sync,
             trigger=IntervalTrigger(minutes=sync_interval),
@@ -389,6 +394,7 @@ def index(request: Request, db: Session = Depends(get_db)):
         "sync_states": sync_states,
         "recent_logs": recent_logs,
         "firefly_connected": firefly_connected,
+        "secrets_problem": secrets_problem(db),
         "failing": failing_providers(db, providers),
         "activity": activity,
         "quiet": [state for state in sync_states if activity.get(state.account_id, {}).get("quiet")],
@@ -510,7 +516,10 @@ def categories_page(request: Request, db: Session = Depends(get_db)):
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, db: Session = Depends(get_db)):
     """Settings page"""
+    backups = daily_backups()
     return templates.TemplateResponse(request, "settings.html", {
+        "latest_backup": backups[-1].stem[-10:] if backups else None,
+        "backups_kept": BACKUPS_KEPT,
         "page": "settings",
         "timezone": get_setting(db, "timezone", settings.timezone),
     })

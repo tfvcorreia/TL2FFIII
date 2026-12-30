@@ -9,6 +9,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application
 COPY app /code/app
 
+# The app runs as this user, not root. 568 is the ID TrueNAS uses for apps
+RUN groupadd --gid 568 app && useradd --uid 568 --gid app --no-create-home app && mkdir -p /app/data
+COPY docker-entrypoint.sh /usr/local/bin/
+ENTRYPOINT ["docker-entrypoint.sh"]
+
 # Expose port
 EXPOSE 8000
 

@@ -39,6 +39,20 @@ jobs:
       - name: Run tests
         run: python -m unittest discover -s tests
 
+      - name: Check that the container gives up root and can use a data folder owned by root
+        run: |
+          docker build -q -t check .
+          mkdir data
+          sudo python3 -c "import sqlite3; sqlite3.connect('data/truelayer_firefly.db').execute('CREATE TABLE old (id)')"
+          sudo chown -R root:root data && sudo chmod 700 data
+          docker run -d --name check -p 8000:8000 -v "$PWD/data:/app/data" -e SECRET_KEY=only-for-this-check check
+          for i in $(seq 20); do curl -fs localhost:8000/health && break; sleep 1; done
+          docker logs check
+          curl -fs localhost:8000/health
+          test "$(docker exec check sh -c 'grep ^Uid /proc/1/status')" = "$(printf 'Uid:\t568\t568\t568\t568')"
+          sudo sh -c 'test "$(stat -c %u data/truelayer_firefly.db)" = 568 && ls -ln data data/backups && ls data/backups/*.db'
+          docker stop check && test "$(docker inspect -f '{{.State.ExitCode}}' check)" != 137
+
   build-and-push:
     needs: test
     runs-on: ubuntu-latest
