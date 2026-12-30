@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlsplit
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from functools import lru_cache
@@ -34,6 +35,29 @@ logger = logging.getLogger(__name__)
 
 # Initialize FastAPI
 app = FastAPI(title="TrueLayer to Firefly III Integration")
+
+
+def from_another_site(request: Request) -> bool:
+    """Whether a browser sent this request from a page of another website"""
+    # Browsers send Sec-Fetch-Site only over HTTPS or to localhost, but always send Origin with a change.
+    # Neither header means the request is not from a browser page, such as one from curl.
+    fetch_site = request.headers.get("sec-fetch-site")
+    if fetch_site:
+        return fetch_site != "same-origin"
+    origin = request.headers.get("origin")
+    return origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+
+
+@app.middleware("http")
+async def block_other_sites(request: Request, call_next):
+    """Refuse changes sent by other websites, and keep them from showing this app inside their pages"""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and from_another_site(request):
+        logger.warning("Blocked a %s to %s from another website", request.method, request.url.path)
+        return JSONResponse({"detail": "This request came from another website, so it was blocked."}, 403)
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
 
 # Setup templates
 templates = Jinja2Templates(directory="app/templates")
